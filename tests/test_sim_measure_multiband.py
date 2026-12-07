@@ -191,7 +191,7 @@ def test_coadd_catalog_is_well_formed(measured):
     assert n_nan == len(nan_tail) * len(BANDS)
 
     # The flux-only kernels ride in the fpfs1 pass (default sizes
-    # 0.55 and 0.70 arcsec, reconvolution 0.4): per band the flux
+    # 0.4 sqrt 2 and 0.70 arcsec, reconvolution 0.4): per band the flux
     # family and its magnitudes, finite, with a live shear response.
     for band in BANDS:
         for fam in ("gauss1", "gauss2"):

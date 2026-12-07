@@ -98,9 +98,11 @@ class FpfsMeasurementConfig(Config):
             "with flux_gauss_sigma_psf. These kernels are FIXED: unlike the "
             "shapelet kernel they do not follow the band's PSF, so the "
             "flux_gauss fluxes of different bands and cells share one "
-            "aperture. Empty disables them."
+            "aperture. The first default, flux_gauss_sigma_psf * sqrt(2) = "
+            "0.566, is the symmetric split, for which a point source reads "
+            "its total flux. Empty disables them."
         ),
-        default=[0.55, 0.70],
+        default=[0.4 * 2.0**0.5, 0.70],
     )
     flux_gauss_sigma_psf = Field[float](
         doc=(
