@@ -559,6 +559,7 @@ class MeasureCoaddsPipe(AnacalMeasureTaskBase):
         mask_array: NDArray | None = None,
         band_cache: dict | None = None,
         n_image_handles: dict | None = None,
+        psf_corrections: dict | None = None,
     ) -> dict:
         """Force-measure each detection group across all bands.
 
@@ -662,7 +663,11 @@ class MeasureCoaddsPipe(AnacalMeasureTaskBase):
                     if cell is None:
                         raise KeyError(f"cell {key} has no PSF in band {band}")
                     cells = [cell]
-                    cat = self._run_fpfs(**data, detection=det)
+                    cat = self._run_fpfs(
+                        **data,
+                        detection=det,
+                        psf_correction=(psf_corrections or {}).get(band),
+                    )
                     cat = self._append_cnn_shapes(
                         cat,
                         data={**data, "detection": det, "cells": cells},
@@ -723,6 +728,7 @@ class MeasureCoaddsPipe(AnacalMeasureTaskBase):
         detection: NDArray | None = None,
         n_image_handles: dict | None = None,
         seed: int | None = None,
+        psf_corrections: dict | None = None,
         **kwargs,
     ):
         """Run detection (or use external catalog) then forced measurement.
@@ -761,6 +767,16 @@ class MeasureCoaddsPipe(AnacalMeasureTaskBase):
             required and why neither has a default.  With
             ``config.external_detection_id_column`` set it must also carry that
             integer column, whose values become the output ``object_id``.
+        psf_corrections : dict or None
+            PSF-model correction per band: band -> the average PSF
+            residual (an odd-sized image centred on its middle pixel, in
+            units of the PSF flux).  It corrects the forced FPFS kernels
+            only (``psf_model_type='object'``): each source's PSF gets the
+            image added and is normalised to unit sum (see
+            ``anacal.fpfs.process_image``); shapes and ``flux_fpfs*`` use
+            it.  Detection, the PSF stamps, the PSF HSM moments and the
+            ``flux_gauss*`` fluxes use the uncorrected PSF.  Bands
+            not in the dict are not corrected.
         """
         # Seed is band-independent under the default
         # SkyMapIdGeneratorConfig (n_bands=0), so any handle in the dict
@@ -768,6 +784,11 @@ class MeasureCoaddsPipe(AnacalMeasureTaskBase):
         if seed is None:
             first_handle = next(iter(exposure_handles_dict.values()))
             seed = self._seed_from_handle(first_handle)
+        if psf_corrections and self.config.anacal.psf_model_type != "object":
+            raise ValueError(
+                "psf_corrections correct the native per-source PSF of the "
+                "forced measurement: set anacal.psf_model_type='object'"
+            )
         # The mask already carries the anacal uint8 bit convention:
         # bit 0 = masked (cut), bit 1 = discontinuity (kept but stamped
         # into n_mask_discontinuity). anacal only zeroes / extends /
@@ -866,6 +887,7 @@ class MeasureCoaddsPipe(AnacalMeasureTaskBase):
             mask_array=mask_array,
             band_cache=band_cache,
             n_image_handles=n_image_handles,
+            psf_corrections=psf_corrections,
         )
         cell_results = []
         for key, force_cat in force_cats.items():

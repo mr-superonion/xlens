@@ -340,6 +340,9 @@ class FpfsMeasurementTask(Task):
         # PSF-derived kernel width [arcsec] of THIS band (see
         # shapelet_sigma); None keeps config.sigma_shapelets1
         psf_sigma_arcsec: float | None = None,
+        # PSF-model correction of THIS band (the average PSF residual);
+        # see anacal.fpfs.process_image
+        psf_correction: NDArray | None = None,
         **kwargs,
     ):
         """Run FPFS measurement on image arrays.
@@ -382,6 +385,12 @@ class FpfsMeasurementTask(Task):
             detection and forced measurement cannot be given two
             different thresholds: the caller hands both stages the one
             value from ``config.anacal.n_mask_base_max``.
+        psf_correction : NDArray or None
+            PSF-model correction of this band (the average PSF residual
+            image), handed to ``anacal.fpfs.process_image``: it corrects
+            the FPFS kernels (shapes and flux_fpfs*) on the native
+            per-source PSF; flux_gauss* stays uncorrected.  Needs a native
+            per-source PSF.
 
         Returns
         -------
@@ -447,6 +456,7 @@ class FpfsMeasurementTask(Task):
                 noise_corr if noise_corrs is None else (noise_corrs[0] if len(noise_corrs) == 1 else None)
             ),
             noise_rotated=True,
+            psf_correction=psf_correction,
         )
         if psf_model is not None and n_mask_base is not None and detection is not None and has_mask_col:
             # Propagate the 1.0 sentinels the C++ wrote back into the

@@ -609,6 +609,17 @@ class ShearStatsPipeConfig(
         keytype=str, itemtype=float, default={},
         doc="Per-band UPPER limit on e4_1 = M40 - M04. See psf_e4_1_min_bands.",
     )
+    psf_e4_2_min_bands = DictField(
+        keytype=str, itemtype=float, default={},
+        doc=(
+            "Per-band LOWER limit on the 4th-order PSF ellipticity "
+            "e4_2 = 2 (M31 + M13); see psf_e4_1_min_bands."
+        ),
+    )
+    psf_e4_2_max_bands = DictField(
+        keytype=str, itemtype=float, default={},
+        doc="Per-band UPPER limit on e4_2 = 2 (M31 + M13). See psf_e4_2_min_bands.",
+    )
     n_inputs_max_bands = DictField(
         keytype=str, itemtype=float, default={},
         doc=(
@@ -930,6 +941,26 @@ class ShearStatsPipe(PipelineTask):
                   - np.asarray(cat[c04], dtype=np.float64))
             lo = self.config.psf_e4_1_min_bands.get(band)
             hi = self.config.psf_e4_1_max_bands.get(band)
+            if lo is not None:
+                sel &= np.isfinite(e4) & (e4 > lo)
+            if hi is not None:
+                sel &= np.isfinite(e4) & (e4 < hi)
+
+        # 4th-order PSF e4_2 = 2 (M31 + M13) window, per band.
+        for band in sorted(
+            set(self.config.psf_e4_2_min_bands) | set(self.config.psf_e4_2_max_bands)
+        ):
+            c31 = self._col("%s_ext_shapeHSM_HigherOrderMomentsPSF_31" % band)
+            c13 = self._col("%s_ext_shapeHSM_HigherOrderMomentsPSF_13" % band)
+            if c31 not in names or c13 not in names:
+                self.log.warning(
+                    "PSF e4_2 cut skipped for band %s: no %s", band, c31
+                )
+                continue
+            e4 = 2.0 * (np.asarray(cat[c31], dtype=np.float64)
+                        + np.asarray(cat[c13], dtype=np.float64))
+            lo = self.config.psf_e4_2_min_bands.get(band)
+            hi = self.config.psf_e4_2_max_bands.get(band)
             if lo is not None:
                 sel &= np.isfinite(e4) & (e4 > lo)
             if hi is not None:
