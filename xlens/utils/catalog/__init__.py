@@ -19,7 +19,7 @@
 # You should have received a copy of the GNU General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-from . import model, redshift, shape_weight, shape_weight_fit, skymap, utils
+from . import duplicates, model, redshift, shape_weight, shape_weight_fit, skymap, utils
 from .base import ShearEstimator, get_esq, measure_shear
 from .shape_weight import (
     apply_optimal_shape_weight,

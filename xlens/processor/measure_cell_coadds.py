@@ -1200,5 +1200,7 @@ class MeasureCellCoaddsPipe(AnacalMeasureTaskBase):
         output = self._finalize_catalog(
             output, seed=seed, skyMap=skyMap, tract=tract, patch=patch,
             object_ids=object_ids,
+            # an external catalog's positions are given, not detected
+            drop_duplicates=order is None,
         )
         return Struct(anacalCatalog=output)

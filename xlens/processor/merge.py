@@ -58,6 +58,10 @@ from lsst.pipe.base import (
 from lsst.skymap import BaseSkyMap
 from lsst.utils.logging import LsstLogAdapter
 
+from ..utils.catalog.duplicates import (
+    MAX_DUPLICATE_RADIUS_PIX,
+    duplicate_detection_mask,
+)
 from ..utils.catalog.shape_weight import (
     apply_optimal_shape_weight,
     parse_shape_weight_params,
@@ -292,9 +296,27 @@ class MergePipeConfig(
         ),
         default=6.0,
     )
+    duplicate_radius_pix = Field[float](
+        doc=(
+            "Rows of the tract closer than this many pixels (detection "
+            "positions x1_det, x2_det) are one source kept by two "
+            "neighbouring patches -- or, in per-patch catalogs written "
+            "before the measurement tasks removed them, by two "
+            "neighbouring cells. One row is kept, the smallest "
+            "(x2_det, x1_det); the others are dropped. Must stay below "
+            "the 5-pixel exclusion radius of the detection. 0 disables "
+            "the cut. Duplicates across TRACTS are not seen here."
+        ),
+        default=2.0,
+    )
 
     def validate(self):
         super().validate()
+        if not 0.0 <= self.duplicate_radius_pix < MAX_DUPLICATE_RADIUS_PIX:
+            raise ValueError(
+                f"duplicate_radius_pix must be in [0, {MAX_DUPLICATE_RADIUS_PIX:g}), "
+                f"got {self.duplicate_radius_pix}"
+            )
         if len(self.band_weights) != 0 and len(self.band_weights) != len(self.bands):
             raise ValueError("band_weights, when set, must have the same length as bands")
         if len(self.shape_weight_params) != 0:
@@ -408,6 +430,11 @@ class MergePipe(PipelineTask):
         if self.config.flipu_wcs:
             catalog = self._apply_flipu(catalog, pz_cols)
 
+        # One source kept by two neighbouring patches (or cells): keep one
+        # row.  Done by clearing is_primary, so the row filter below, the
+        # one in _finalize_columns and the p(z) ensemble all follow.
+        self._flag_duplicates(catalog, skymap, tract)
+
         # The row filter that _finalize_columns applies -- computed here on
         # the same (joined, WCS-corrected) catalog so the p(z) ensemble can
         # be filtered to EXACTLY the surviving rows, in the same order, before
@@ -440,6 +467,41 @@ class MergePipe(PipelineTask):
                 catalog, keep, surviving_ids, pzList, pdfList, tract=tract,
             )
         return result
+
+    def _flag_duplicates(self, catalog: Table, skymap, tract: int) -> int:
+        """Clear ``is_primary`` on duplicated detections; return their number.
+
+        Only rows that would survive the merge filter (``is_primary`` and
+        ``wsel > 1e-5``) are compared, so a source never loses both of
+        its copies.  See :mod:`xlens.utils.catalog.duplicates`.
+        """
+        radius_pix = float(self.config.duplicate_radius_pix)
+        if radius_pix <= 0.0 or len(catalog) < 2:
+            return 0
+        if "x1_det" not in catalog.colnames or "x2_det" not in catalog.colnames:
+            return 0
+        try:
+            pixel_scale = float(skymap[tract].getWcs().getPixelScale().asArcseconds())
+        except Exception:
+            self.log.warning(
+                "tract %s: no pixel scale from the skymap; duplicated "
+                "detections across patch boundaries are NOT removed", tract,
+            )
+            return 0
+        primary = np.asarray(catalog["is_primary"], dtype=bool)
+        duplicate = duplicate_detection_mask(
+            catalog["x1_det"],
+            catalog["x2_det"],
+            radius_pix * pixel_scale,
+            candidates=primary & (np.asarray(catalog["wsel"]) > 1e-5),
+        )
+        n = int(duplicate.sum())
+        if n:
+            catalog["is_primary"] = primary & ~duplicate
+            self.log.info(
+                "tract %s: %d duplicated detections (within %g pixels) dropped", tract, n, radius_pix,
+            )
+        return n
 
     def _build_pdf_ensemble(
         self, catalog, keep, surviving_ids, pzList, pdfList, *, tract,

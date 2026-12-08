@@ -53,6 +53,10 @@ from lsst.pipe.base import PipelineTask
 from numpy.lib import recfunctions as rfn
 from numpy.typing import NDArray
 
+from ..utils.catalog.duplicates import (
+    MAX_DUPLICATE_RADIUS_PIX,
+    duplicate_detection_mask,
+)
 from ..utils.catalog.utils import add_magnitude_columns
 from ..utils.catalog.skymap import set_isPrimary
 from ..utils.columns import merge_structured
@@ -134,6 +138,20 @@ class AnacalMeasureConfigBase(Config):
         ),
         default=1.0,
     )
+    duplicate_radius_pix = Field[float](
+        doc=(
+            "Detections of ONE patch closer than this many pixels are "
+            "the same source found by two neighbouring cells (each on "
+            "its own side of the shared inner boundary, one pixel "
+            "apart); one is kept -- the smallest (x2_det, x1_det) -- "
+            "and the others are dropped from the finalized catalog. "
+            "Must stay below the 5-pixel exclusion radius of the "
+            "detection, inside which one cell never reports two "
+            "sources. 0 disables the cut. Not applied to an external "
+            "detection catalog, whose positions are given."
+        ),
+        default=2.0,
+    )
 
     def _fpfs_required(self) -> bool:
         """Whether the fpfs subtask will actually run (hook for subclasses)."""
@@ -162,6 +180,15 @@ class AnacalMeasureConfigBase(Config):
                 self,
                 "n_mask_base_max must be in (0, 1]: n_mask_base is a "
                 f"masked FRACTION, got {self.n_mask_base_max}.",
+            )
+        if not 0.0 <= self.duplicate_radius_pix < MAX_DUPLICATE_RADIUS_PIX:
+            raise FieldValidationError(
+                self.__class__.duplicate_radius_pix,
+                self,
+                f"duplicate_radius_pix must be in [0, {MAX_DUPLICATE_RADIUS_PIX:g}): "
+                "the detection never reports two sources of one cell "
+                f"closer than {MAX_DUPLICATE_RADIUS_PIX:g} pixels, so a larger radius "
+                f"would merge real neighbours; got {self.duplicate_radius_pix}.",
             )
         if self._fpfs_required() and self.fpfs.sigma_shapelets1 < 0.0:
             raise FieldValidationError(
@@ -967,12 +994,19 @@ class AnacalMeasureTaskBase(PipelineTask):
         tract: int,
         patch: int,
         object_ids: NDArray | None = None,
+        pixel_scale: float | None = None,
+        drop_duplicates: bool = True,
     ) -> NDArray:
         """Magnitude columns, stable object ids, is_primary, row cut.
 
         ``object_ids`` are the ids taken from an external detection
         catalog (``config.external_detection_id_column``), one per row; None
         generates them from the patch-level seed.
+
+        ``pixel_scale`` (arcsec) converts ``config.duplicate_radius_pix``
+        to the unit of ``x1_det`` / ``x2_det``; it is taken from the
+        skymap when there is one.  ``drop_duplicates=False`` skips the
+        cell-boundary duplicate cut (external detection catalogs).
         """
         # Per-band AB magnitude + shear response for each published flux
         # family (fluxes are on the fixed MAG_ZERO_AB zeropoint here).
@@ -1000,9 +1034,12 @@ class AnacalMeasureTaskBase(PipelineTask):
             patchInfo = tractInfo[patch]
             pixel_scale = float(tractInfo.getWcs().getPixelScale().asArcseconds())
             set_isPrimary(catalog, skyMap, tractInfo, patchInfo, pixel_scale)
-        return self._select_rows(catalog)
+        return self._select_rows(
+            catalog,
+            pixel_scale=pixel_scale if drop_duplicates else None,
+        )
 
-    def _select_rows(self, catalog: NDArray) -> NDArray:
+    def _select_rows(self, catalog: NDArray, pixel_scale: float | None = None) -> NDArray:
         """Drop the rows the published catalog should never carry.
 
         Applied ONCE, here, on the finished catalog: a single boolean
@@ -1028,6 +1065,13 @@ class AnacalMeasureTaskBase(PipelineTask):
           sentinel written when some band has no valid PSF model.
           The sentinel is set during FORCED measurement, after ``wsel``
           is fixed, so this is the only term that catches it.
+        - cell-boundary duplicates: of the rows that survive the cuts
+          above, those within ``config.duplicate_radius_pix`` pixels of
+          each other are one source reported by two neighbouring cells;
+          one is kept (:func:`duplicate_detection_mask`).  Needs
+          ``pixel_scale`` (arcsec, the unit of ``x1_det``); None skips it.
+          Object ids are assigned before this cut, so the surviving
+          rows keep the ids they would have had without it.
         """
         names = catalog.dtype.names or ()
         # TEMPORARY DEBUG: dump the pre-cut catalog when asked.
@@ -1044,6 +1088,17 @@ class AnacalMeasureTaskBase(PipelineTask):
             keep &= np.asarray(catalog["wsel"]) > 1e-5
         if "n_mask_base" in names:
             keep &= np.asarray(catalog["n_mask_base"]) < self.config.n_mask_base_max
+        n_duplicate = 0
+        radius_pix = float(getattr(self.config, "duplicate_radius_pix", 0.0))
+        if pixel_scale is not None and radius_pix > 0.0 and "x1_det" in names and "x2_det" in names:
+            duplicate = duplicate_detection_mask(
+                catalog["x1_det"],
+                catalog["x2_det"],
+                radius_pix * float(pixel_scale),
+                candidates=keep,
+            )
+            n_duplicate = int(duplicate.sum())
+            keep &= ~duplicate
         if keep.all():
             # Nothing to drop: skip the copy entirely.
             return catalog
@@ -1071,6 +1126,8 @@ class AnacalMeasureTaskBase(PipelineTask):
                 continue
             _drop = int((~_m).sum()) if _f == "is_primary" else int(_m.sum())
             parts.append("%s drops %d" % (_f, _drop))
+        if n_duplicate:
+            parts.append("cell-boundary duplicates drop %d" % n_duplicate)
         self.log.info(
             "Row cut: keeping %d of %d sources (%s; n_mask_base_max=%g).",
             int(keep.sum()),
