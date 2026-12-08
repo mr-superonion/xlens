@@ -205,7 +205,7 @@ outdir = common.sim_outdir(args.layout, test_target, shear_value, shear_mode,
 for i in range(istart, iend):
     sim_seed = i * SIZE + RANK
 
-    truthfname = common.truth_path(outdir, sim_seed)
+    truthfname = common.truth_path(outdir, sim_seed, make=True)
 
     if os.path.isfile(truthfname):
         truth_catalog = fitsio.read(truthfname)
@@ -216,7 +216,8 @@ for i in range(istart, iend):
         ).truthCatalog
         fitsio.write(truthfname, truth_catalog)
 
-    exp_fnames = {bb: common.exp_path(outdir, bb, sim_seed) for bb in bands}
+    exp_fnames = {bb: common.exp_path(outdir, bb, sim_seed, make=True)
+                  for bb in bands}
     for bb in bands:
         exp_fname = exp_fnames[bb]
         if os.path.isfile(exp_fname):

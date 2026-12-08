@@ -112,7 +112,7 @@ outdir = common.truth_outdir(args.layout, rot)
 # Work loop; the realized seed set is independent of the rank count.
 # ------------------------------
 for sim_seed in range(istart + RANK, iend, SIZE):
-    truthfname = common.truth_path(outdir, sim_seed)
+    truthfname = common.truth_path(outdir, sim_seed, make=True)
     if os.path.isfile(truthfname):
         continue
     truth_catalog = cat_task.run(

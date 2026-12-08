@@ -117,18 +117,65 @@ def process_outdir(layout, test_target, shear_value, shear_mode, version=None,
 
 
 # ------------------------------
+# Seed grouping
+# ------------------------------
+# Seed-indexed products (truth catalogs, exposures, matched catalogs) are
+# bucketed into group subdirectories of SEEDS_PER_GROUP seeds each, so no
+# single directory holds more than ~10k entries: the 100000-seed campaign
+# becomes group00/ .. group09/, with seed s in group{s // SEEDS_PER_GROUP}.
+#
+# Flat directories of 100k-400k files make `ls` unusable (glob expansion
+# blows the argument limit) and make GPFS directory scans slow; the group
+# layer costs one extra path component and nothing else.
+#
+# Set SEEDS_PER_GROUP = 0 for the old flat layout.  Summary partials are
+# NOT seed-indexed and stay flat regardless.
+SEEDS_PER_GROUP = 10000
+
+# Group names are zero-padded to 2 digits, which covers up to 1e6 seeds at
+# the current group size without a rename.
+_GROUP_FMT = "group%02d"
+
+
+def group_name(seed):
+    """Name of the group subdirectory holding `seed`.
+
+    >>> group_name(0), group_name(9999), group_name(10000), group_name(99999)
+    ('group00', 'group00', 'group01', 'group09')
+    """
+    return _GROUP_FMT % (int(seed) // SEEDS_PER_GROUP)
+
+
+def seed_dir(outdir, seed, make=False):
+    """Directory inside `outdir` holding the products for `seed`.
+
+    `make=True` creates it; readers leave it False so that a missing file
+    fails loudly instead of silently creating empty group directories.
+    """
+    if not SEEDS_PER_GROUP:
+        return outdir
+    path = os.path.join(outdir, group_name(seed))
+    if make:
+        os.makedirs(path, exist_ok=True)
+    return path
+
+
+# ------------------------------
 # Filename conventions
 # ------------------------------
-def truth_path(outdir, seed):
+# All three take `make`, which writers set to True so the group directory
+# exists before the file is opened.  Readers use the default.
+def truth_path(outdir, seed, make=False):
     """Truth catalog for a given seed."""
-    return os.path.join(outdir, "truth-%05d.fits" % seed)
+    return os.path.join(seed_dir(outdir, seed, make), "truth-%05d.fits" % seed)
 
 
-def exp_path(outdir, band, seed):
+def exp_path(outdir, band, seed, make=False):
     """Simulated exposure for a given (band, seed)."""
-    return os.path.join(outdir, "exp-%s-%05d.fits" % (band, seed))
+    return os.path.join(seed_dir(outdir, seed, make),
+                        "exp-%s-%05d.fits" % (band, seed))
 
 
-def cat_path(outdir, seed):
+def cat_path(outdir, seed, make=False):
     """Final matched catalog for a given seed."""
-    return os.path.join(outdir, "cat-%05d.fits" % seed)
+    return os.path.join(seed_dir(outdir, seed, make), "cat-%05d.fits" % seed)

@@ -150,14 +150,21 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--stamp-dim",
         type=int,
-        default=1350,
-        help="Usable image dimension (pixels) for density/area calc.",
+        default=3920,
+        help="Usable image dimension (pixels) for density/area calc. The "
+             "default 3920 is the work/HSC-Y6Sim constant_shear geometry: a "
+             "4000 px image less a 40 px placement buffer per side, measured "
+             "from the catalogs (x1/x2 are sky offsets in ARCSEC and span "
+             "6.7200..665.1120\" = px 40..3959). Pass it explicitly for any "
+             "other geometry; with --pixel-scale it scales n_eff and the "
+             "printed Area only -- m, c, sigma_m and sigma_c do not depend "
+             "on either.",
     )
     parser.add_argument(
         "--pixel-scale",
         type=float,
-        default=0.2,
-        help="Pixel scale (arcsec/pixel).",
+        default=0.168,
+        help="Pixel scale (arcsec/pixel); 0.168 for work/HSC-Y6Sim.",
     )
     parser.add_argument(
         "--width-max",

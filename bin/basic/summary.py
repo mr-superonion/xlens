@@ -155,8 +155,15 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--stamp-dim",
         type=int,
-        default=1350,
-        help="Usable image dimension (pixels) for density/area calc.",
+        default=1400,
+        help="Usable image dimension (pixels) for density/area calc. The "
+             "default 1400 is for the basic_shear_test_flagship2025 geometry: "
+             "a 1500 px patch (common.py patchInnerDimensions, patchBorder 0) "
+             "less the edge region where a source cannot be detected and "
+             "measured -- anacal's detection bound plus the measurement "
+             "postage stamp. Pass the value explicitly for any other "
+             "geometry; it scales n_eff and n_raw as 1/stamp_dim^2 and "
+             "affects nothing else.",
     )
     parser.add_argument(
         "--pixel-scale",

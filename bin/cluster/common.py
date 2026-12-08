@@ -170,18 +170,71 @@ def summary_outdir(layout, version=None):
 
 
 # ------------------------------
+# Seed grouping
+# ------------------------------
+# Seed-indexed products are bucketed into group subdirectories of
+# SEEDS_PER_GROUP realizations each, so no single directory holds the whole
+# campaign: seed s goes in group{s // SEEDS_PER_GROUP}.
+#
+# The cluster run has 27 exposures per realization (3 bands x 9 patches) and
+# 4000 realizations, so sim_rot<r>/ held 108000 files flat -- `ls` there fails
+# outright, because shell glob expansion exceeds ARG_MAX.  At 1000 per group
+# that becomes group00/ .. group03/ with 27000 exposures, 9000 catalogs and
+# 1000 truth files each, comparable to the basic campaign's groups.
+#
+# NB this is 1000, not the basic campaign's 10000: with only 4000
+# realizations a group size of 10000 would put everything in group00 and
+# change nothing.  The two trees have independent constants on purpose.
+#
+# Set SEEDS_PER_GROUP = 0 for the old flat layout.  The summary partials
+# (summary/seed_<seed>.npz, one per 10-seed chunk) are not grouped.
+SEEDS_PER_GROUP = 1000
+
+# Group names are zero-padded to 2 digits, which covers up to 1e5 seeds at
+# the current group size without a rename.
+_GROUP_FMT = "group%02d"
+
+
+def group_name(seed):
+    """Name of the group subdirectory holding `seed`.
+
+    >>> group_name(0), group_name(999), group_name(1000), group_name(3999)
+    ('group00', 'group00', 'group01', 'group03')
+    """
+    return _GROUP_FMT % (int(seed) // SEEDS_PER_GROUP)
+
+
+def seed_dir(outdir, seed, make=False):
+    """Directory inside `outdir` holding the products for `seed`.
+
+    `make=True` creates it; readers leave it False so that a missing file
+    fails loudly instead of silently creating empty group directories.
+    """
+    if not SEEDS_PER_GROUP:
+        return outdir
+    path = os.path.join(outdir, group_name(seed))
+    if make:
+        os.makedirs(path, exist_ok=True)
+    return path
+
+
+# ------------------------------
 # Filename conventions
 # ------------------------------
-def truth_path(outdir, seed):
+# All three take `make`, which writers set to True so the group directory
+# exists before the file is opened.  Readers use the default.
+def truth_path(outdir, seed, make=False):
     """Truth catalog for a given realization (covers the whole tract)."""
-    return os.path.join(outdir, "truth-%05d.fits" % seed)
+    return os.path.join(seed_dir(outdir, seed, make), "truth-%05d.fits" % seed)
 
 
-def exp_path(outdir, band, seed, patch):
+def exp_path(outdir, band, seed, patch, make=False):
     """Simulated exposure for a given (band, realization, patch)."""
-    return os.path.join(outdir, "exp-%s-%05d-p%d.fits" % (band, seed, patch))
+    return os.path.join(seed_dir(outdir, seed, make),
+                        "exp-%s-%05d-p%d.fits" % (band, seed, patch))
 
 
-def cat_path(outdir, seed, patch):
+def cat_path(outdir, seed, patch, make=False):
     """Measured catalog for a given (realization, patch)."""
-    return os.path.join(outdir, "cat-%05d-p%d.fits" % (seed, patch))
+    return os.path.join(seed_dir(outdir, seed, make),
+                        "cat-%05d-p%d.fits" % (seed, patch))

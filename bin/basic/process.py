@@ -93,6 +93,13 @@ parser.add_argument(
          "reference catalogs in process_mode<N>/ were made with.",
 )
 parser.add_argument(
+    "--renoise-c", type=float, default=None,
+    help="Spectral renoising: added-noise fraction c (AnacalMeasureConfigBase."
+         "renoise_c, must be > 0). Left out, the xlens default (0.1) is used, "
+         "which is what the existing catalogs were made with. Only meaningful "
+         "with --renoise-mode spectral.",
+)
+parser.add_argument(
     "--version", type=int, default=None,
     help="Optional integer tag; when set, catalogs go to "
          "process_mode<N>-v<version>/ instead of process_mode<N>/.",
@@ -187,7 +194,9 @@ if RANK == 0:
         print(f"[Info] Running with MPI across {SIZE} ranks.")
     print(f"[Info] Detecting on {','.join(detection_bands)}; "
           f"forced measurement on {','.join(bands)}.")
-    print(f"[Info] Renoising method: {args.renoise_mode}.")
+    print(f"[Info] Renoising method: {args.renoise_mode}"
+          + (f", c={args.renoise_c}." if args.renoise_c is not None
+             else "."))
 
 # ------------------------------
 # SkyMap Setup
@@ -201,6 +210,8 @@ if RANK == 0:
 # ------------------------------
 detect_config = MeasureCoaddsPipeConfig()
 detect_config.renoise_mode = args.renoise_mode
+if args.renoise_c is not None:
+    detect_config.renoise_c = args.renoise_c
 detect_config.anacal.force_size = True
 detect_config.anacal.num_epochs = 0
 detect_config.anacal.do_noise_bias_correction = True
@@ -274,6 +285,9 @@ if args.add_noise:
 elif args.source_noise:
     raise SystemExit("--source-noise only means anything with --add-noise")
 
+if args.renoise_c is not None and args.renoise_mode != "spectral":
+    raise SystemExit("--renoise-c only affects --renoise-mode spectral")
+
 config = matchPipeConfig()
 config.mag_max_truth = common.MAG_MAX_TRUTH
 # The magnitude column names of the truth catalog follow from the input
@@ -304,7 +318,7 @@ proc_dir = common.process_outdir(
 for i in range(istart, iend):
     sim_seed = i * SIZE + RANK
 
-    outfname = common.cat_path(proc_dir, sim_seed)
+    outfname = common.cat_path(proc_dir, sim_seed, make=True)
     if os.path.isfile(outfname):
         continue
 

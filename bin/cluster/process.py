@@ -172,7 +172,7 @@ proc_dir = common.process_outdir(args.layout, rot, version=args.version)
 for index in range(istart + RANK, iend, SIZE):
     sim_seed, patch_id = common.seed_patch_from_index(index)
 
-    outfname = common.cat_path(proc_dir, sim_seed, patch_id)
+    outfname = common.cat_path(proc_dir, sim_seed, patch_id, make=True)
     if os.path.isfile(outfname):
         continue
 

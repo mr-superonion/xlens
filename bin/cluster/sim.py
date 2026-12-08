@@ -130,7 +130,8 @@ for index in range(istart + RANK, iend, SIZE):
     truth_catalog = fitsio.read(truthfname)
 
     for bb in bands:
-        exp_fname = common.exp_path(outdir, bb, sim_seed, patch_id)
+        exp_fname = common.exp_path(outdir, bb, sim_seed, patch_id,
+                                   make=True)
         if os.path.isfile(exp_fname):
             continue
         # The run seed only drives the noise realization (galaxies come

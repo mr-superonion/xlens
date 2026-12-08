@@ -19,7 +19,14 @@ LAYOUT="random"             # --layout STR
 WIDTH_MAX="2.75"            # --width-max F
 Z_BOUNDS="0.3,0.6,0.9,1.2,1.5,1.8"   # --z-bounds STR
 PIXEL_SCALE="0.2"           # --pixel-scale F
-STAMP_DIM="1350"            # --stamp-dim N (usable image dim in pixels)
+STAMP_DIM="1400"            # --stamp-dim N (usable image dim in pixels)
+                            # 1400 = basic_shear_test_flagship2025: 1500 px
+                            # patch less the detection bound + measurement
+                            # postage stamp.  NB this is ALWAYS passed to
+                            # summary.py below, so it overrides that script's
+                            # own default -- pass --stamp-dim for any other
+                            # geometry (work/HSC-Y6Sim needs 3920 with
+                            # --pixel-scale 0.168).
 BANDS="ugrizy"              # --bands STR
 REDSHIFT="flexzboost"       # --redshift STR
 VERSION=""                  # --version N (optional; empty = unversioned outputs)
