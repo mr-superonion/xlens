@@ -107,16 +107,13 @@ def default_gaia_radius(mag: NDArray) -> NDArray:
 def DP2_nosim_gaia_radius(mag: NDArray) -> NDArray:
     """Piecewise power-law fit to DP2 data, ``r(mag)`` in arcsec.
 
-    Fitted in LSST pixels (0.2"/px): ``log10 r = -0.12 mag + 3.8389``
-    for ``mag <= 15.5``, ``-0.0767 mag + 2.772`` for
-    ``15.5 < mag <= 20``, ``0`` otherwise (those stars are dropped by
-    :func:`build_gaia_xyr`).
+    Fitted in LSST pixels (0.2"/px).
     """
     mag = np.asarray(mag, dtype=np.float64)
     # fit defined in LSST pixels (0.2 arcsec/pixel) -> arcsec
     return 0.2 * np.select(
-        [mag <= 15.5, mag <= 20.0],
-        [10 ** (-0.12 * mag + 3.8389), 10 ** (-0.0767 * mag + 2.772)],
+        [mag < 9, mag < 11, mag <= 21],
+        [900, 10 ** (-0.382 * mag + 6.36), 10 ** (-0.067 * bmag + 2.917)],
         default=0.0,
     )
 
