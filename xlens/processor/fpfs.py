@@ -147,12 +147,14 @@ class FpfsMeasurementConfig(Config):
             "model": "the Gaussian model fit of the detection stage, (mxx + myy) / 2",
         },
     )
-    kernel_sigma_max = Field[float](
+    galaxy_sigma_max = Field[float](
         doc=(
-            "Smooth cap of the galaxy-sized kernels [arcsec]; <= 0 uses three "
-            "times the kernel of a point source. At most 3 arcsec."
+            "Smooth cap [arcsec] of the galaxy size sigma_g that the "
+            "galaxy-sized kernels add to the PSF's; sizes below 1 / 1.2 of "
+            "it (1 arcsec by default) are used as they are. It does not depend on "
+            "the PSF, so a capped galaxy has the same size in every band."
         ),
-        default=-1,
+        default=anacal.fpfs.GALAXY_SIGMA_MAX,
     )
     shape_order = ChoiceField[int](
         doc=(
@@ -284,7 +286,7 @@ class FpfsMeasurementTask(Task):
             c0=self.config.c0,
             shape_order=self.config.shape_order,
             kernel_size_from=self.config.kernel_size_from,
-            kernel_sigma_max=self.config.kernel_sigma_max,
+            galaxy_sigma_max=self.config.galaxy_sigma_max,
         )
         return
 

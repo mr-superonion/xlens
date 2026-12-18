@@ -438,12 +438,14 @@ def test_galaxy_sized_kernel_through_the_pipe(
     starts = {b: _point_source_kernel(scene, b) for b in BANDS}
     for b, start in starts.items():
         sigma = np.asarray(two[f"lsst_{b}_fpfs1_sigma"])
-        free = (size2 > 0.3 * start**2) & (size2 < 4.0 * start**2)
+        free = (size2 > 0.3 * start**2) & (size2 < 0.9)
         assert free.sum() > 50
         np.testing.assert_allclose(
             sigma[free] ** 2, start**2 + size2[free], rtol=1e-3
         )
-        assert np.all(sigma > start) and np.all(sigma < 3.001 * start)
+        # the galaxy size is capped at 1.2 arcsec in every band
+        assert np.all(sigma > start)
+        assert np.all(sigma**2 < start**2 + 1.2**2 * 1.001)
     assert np.any(two["lsst_i_fpfs1_dsigma_dg1"] != 0.0)
     # the flux error moves with the shear only where the size's noise is
     # known; S/N and the magnitude error follow it
