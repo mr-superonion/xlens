@@ -57,12 +57,13 @@ class FpfsMeasurementConfig(Config):
     sigma_shapelets1 = Field[float](
         doc=(
             "MINIMUM size [arcsec] of the shapelet kernel of the forced "
-            "measurement. The kernel follows each band's PSF: sqrt(2) times "
-            "the band's PSF-derived width (metadetect's fitgauss target), "
-            "floored at this value -- so "
+            "measurement with kernel_size_from = 'psf'. The kernel follows "
+            "each band's PSF: sqrt(2) times the band's PSF-derived width "
+            "(metadetect's fitgauss target), floored at this value -- so "
             "bands and cells measure with different kernels wherever the "
-            "PSF is broad, and with this value where it is sharp. "
-            "REQUIRED (> 0) whenever the fpfs subtask runs."
+            "PSF is broad, and with this value where it is sharp. REQUIRED "
+            "(> 0) for 'psf' whenever the fpfs subtask runs; the "
+            "galaxy-sized kernels have no minimum and ignore it."
         ),
         optional=True,
         default=-1,
@@ -123,47 +124,35 @@ class FpfsMeasurementConfig(Config):
         doc="threshold to determine the maximum k in Fourier space",
         default=1e-12,
     )
-    adaptive_sigma = Field[bool](
+    kernel_size_from = ChoiceField[str](
         doc=(
-            "Also measure the adaptive kernel ``afpfs1`` "
-            "(anacal.fpfs.FpfsConfig.adaptive_sigma): every source with "
-            "its own kernel size sigma^2 = floor^2 + T / 2, T the trace of "
-            "the detector's fitted intrinsic covariance (mxx + myy of the "
-            "detection catalog), with the size's shear response folded "
-            "into every response.  Columns: those of the fixed kernels "
-            "plus sigma, dsigma_dg1, dsigma_dg2.  The fixed kernels fpfs1 "
-            "(and fpfs2) are measured regardless."
+            "Where the size of the fpfs1 kernel comes from. With 'fpfs' and "
+            "'model' every galaxy has its own size, sigma^2 = 2 sigma_PSF^2 "
+            "+ sigma_g^2: sigma_PSF is the PSF width of the band being "
+            "measured and sigma_g^2 the galaxy's variance from the detection "
+            "catalog, the same in every band, whose shear response enters "
+            "every response. "
+            "flux_fpfs1 is then 4 pi (sigma^2 - sigma_PSF^2) m00, the total "
+            "flux of a Gaussian galaxy (sigma_psf must stay unset), and the "
+            "columns fpfs1_sigma and fpfs1_dsigma_dg1/2 are added. "
+            "With 'fpfs' flux_fpfs1_err includes the noise of the size "
+            "(fpfs_size2_err); with 'model' that is not known, so it is the "
+            "uncertainty at the given size and dflux_fpfs1_err_dg1/2 are "
+            "zero."
         ),
-        default=False,
+        default="psf",
+        allowed={
+            "psf": "the band's PSF: sqrt(2) x its width, for every source",
+            "fpfs": "the FPFS moments m0, m2 of the detection stage (fpfs_size2)",
+            "model": "the Gaussian model fit of the detection stage, (mxx + myy) / 2",
+        },
     )
-    adaptive_fpfs_kernel_ratio = Field[float](
+    kernel_sigma_max = Field[float](
         doc=(
-            "Second adaptive kernel afpfs2, measured when this is >= 1.1 "
-            "(and adaptive_sigma is on): sigma^2 = floor^2 + ratio^2 T / 2. "
-            "Below 1.1 no afpfs2 is measured."
-        ),
-        default=1.0,
-    )
-    adaptive_sigma_floor = Field[float](
-        doc=(
-            "Floor of the adaptive kernel size [arcsec]; <= 0 uses "
-            "sigma_shapelets1."
+            "Smooth cap of the galaxy-sized kernels [arcsec]; <= 0 uses three "
+            "times the kernel of a point source. At most 3 arcsec."
         ),
         default=-1,
-    )
-    adaptive_sigma_max = Field[float](
-        doc=(
-            "Smooth cap of the adaptive kernel size [arcsec]; <= 0 uses "
-            "three times the floor.  Must stay below 3 arcsec."
-        ),
-        default=-1,
-    )
-    adaptive_grid_step = Field[float](
-        doc=(
-            "Relative spacing of the size grid the adaptive basis is "
-            "tabulated on (cubic interpolation between nodes)."
-        ),
-        default=0.02,
     )
     shape_order = ChoiceField[int](
         doc=(
@@ -226,12 +215,17 @@ class FpfsMeasurementConfig(Config):
                     "flux_gauss_sigma_psf must be smaller than every "
                     f"flux_gauss_sigmas ({list(self.flux_gauss_sigmas)})",
                 )
+        if self.kernel_size_from != "psf" and self.sigma_psf > 0:
+            raise FieldValidationError(
+                self.__class__.sigma_psf,
+                self,
+                "the flux of a galaxy-sized kernel takes its reference PSF "
+                "width from the band's PSF; leave sigma_psf unset",
+            )
         if self.sigma_psf > 0 and self.sigma_shapelets1 > 0:
             kernels = [self.sigma_shapelets1]
             if self.sigma_shapelets2 > 0:
                 kernels.append(self.sigma_shapelets2)
-            if self.adaptive_sigma and self.adaptive_sigma_floor > 0:
-                kernels.append(self.adaptive_sigma_floor)
             if not self.sigma_psf < min(kernels):
                 raise FieldValidationError(
                     self.__class__.sigma_psf,
@@ -289,21 +283,23 @@ class FpfsMeasurementTask(Task):
             flux_gauss_sigma_psf=self.config.flux_gauss_sigma_psf,
             c0=self.config.c0,
             shape_order=self.config.shape_order,
-            adaptive_sigma=self.config.adaptive_sigma,
-            adaptive_fpfs_kernel_ratio=self.config.adaptive_fpfs_kernel_ratio,
-            adaptive_sigma_floor=self.config.adaptive_sigma_floor,
-            adaptive_sigma_max=self.config.adaptive_sigma_max,
-            adaptive_grid_step=self.config.adaptive_grid_step,
+            kernel_size_from=self.config.kernel_size_from,
+            kernel_sigma_max=self.config.kernel_sigma_max,
         )
         return
 
     def shapelet_sigma(self, psf_sigma_arcsec: float | None) -> float:
-        """Kernel 1 width [arcsec] for a band whose PSF-derived width is
-        ``psf_sigma_arcsec``: PSF_KERNEL_RATIO times it, floored at
-        ``config.sigma_shapelets1``.  Without a PSF width (None) it is
-        ``config.sigma_shapelets1``."""
+        """Kernel 1 width [arcsec] of a point source for a PSF-derived
+        width ``psf_sigma_arcsec``: PSF_KERNEL_RATIO times it.  For
+        ``kernel_size_from = "psf"`` it is floored at
+        ``config.sigma_shapelets1``, and is that value without a PSF
+        width (None); the galaxy-sized kernels have no minimum."""
         assert isinstance(self.config, FpfsMeasurementConfig)
         fixed = float(self.config.sigma_shapelets1)
+        if self.config.kernel_size_from != "psf":
+            if psf_sigma_arcsec is None:
+                raise ValueError("a galaxy-sized kernel needs the PSF width")
+            return PSF_KERNEL_RATIO * float(psf_sigma_arcsec)
         if psf_sigma_arcsec is None:
             return fixed
         return max(fixed, PSF_KERNEL_RATIO * float(psf_sigma_arcsec))
@@ -339,8 +335,8 @@ class FpfsMeasurementTask(Task):
         renoise_delta: float = 0.01,
         noise_corr: NDArray | None = None,
         noise_corrs: list | None = None,
-        # PSF-derived kernel width [arcsec] of THIS band (see
-        # shapelet_sigma); None keeps config.sigma_shapelets1
+        # PSF-derived width [arcsec] of THIS band, which the kernel starts
+        # from (see shapelet_sigma); None keeps config.sigma_shapelets1
         psf_sigma_arcsec: float | None = None,
         # PSF-model correction of THIS band (the average PSF residual);
         # see anacal.fpfs.process_image
@@ -402,18 +398,20 @@ class FpfsMeasurementTask(Task):
         assert isinstance(self.config, FpfsMeasurementConfig)
         if detection is not None:
             fields = [("y", np.float64), ("x", np.float64)]
-            if self.config.adaptive_sigma:
-                # the adaptive kernel's size comes from the detector's
-                # Gaussian fit (intrinsic covariance + shear response)
-                fields += [
-                    (c, np.float64) for c in anacal.fpfs.ADAPTIVE_FIT_COLUMNS
-                ]
+            # the galaxy size of the detection stage, with its response
+            size_columns = anacal.fpfs.kernel_size_columns(self.config.kernel_size_from)
+            missing = [c for c in size_columns if c not in (detection.dtype.names or ())]
+            if missing:
+                raise ValueError(
+                    f"fpfs.kernel_size_from={self.config.kernel_size_from!r} "
+                    f"needs the detection columns {missing}"
+                )
+            fields += [(c, np.float64) for c in size_columns]
             det = np.zeros(len(detection), dtype=np.dtype(fields))
             det["x"] = detection["x1_det"] / pixel_scale - begin_x
             det["y"] = detection["x2_det"] / pixel_scale - begin_y
-            for c in anacal.fpfs.ADAPTIVE_FIT_COLUMNS:
-                if c in det.dtype.names:
-                    det[c] = detection[c]
+            for c in size_columns:
+                det[c] = detection[c]
         else:
             det = None
         # Native per-source PSF: hand the C++ ForceTask the model

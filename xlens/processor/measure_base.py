@@ -190,13 +190,31 @@ class AnacalMeasureConfigBase(Config):
                 f"closer than {MAX_DUPLICATE_RADIUS_PIX:g} pixels, so a larger radius "
                 f"would merge real neighbours; got {self.duplicate_radius_pix}.",
             )
-        if self._fpfs_required() and self.fpfs.sigma_shapelets1 < 0.0:
-            raise FieldValidationError(
-                self.fpfs.ConfigClass.sigma_shapelets1,
-                self.fpfs.value,
-                "fpfs.sigma_shapelets1 is required (> 0) when the fpfs "
-                "subtask runs",
-            )
+        if self._fpfs_required():
+            size_from = self.fpfs.kernel_size_from
+            if size_from == "psf" and self.fpfs.sigma_shapelets1 < 0.0:
+                raise FieldValidationError(
+                    self.fpfs.ConfigClass.sigma_shapelets1,
+                    self.fpfs.value,
+                    "fpfs.sigma_shapelets1 is required (> 0) when the fpfs "
+                    "subtask runs with kernel_size_from = 'psf'",
+                )
+            if size_from == "fpfs" and not self.anacal.do_fpfs:
+                raise FieldValidationError(
+                    self.anacal.ConfigClass.do_fpfs,
+                    self.anacal.value,
+                    "fpfs.kernel_size_from = 'fpfs' takes the galaxy size "
+                    "from the FPFS moments of the detection stage, which "
+                    "anacal.do_fpfs = False does not measure",
+                )
+            if size_from == "model" and self.anacal.force_size:
+                raise FieldValidationError(
+                    self.anacal.ConfigClass.force_size,
+                    self.anacal.value,
+                    "fpfs.kernel_size_from = 'model' takes the galaxy size "
+                    "from the model fit, which anacal.force_size = True "
+                    "holds fixed; set anacal.force_size = False",
+                )
 
 
 class MeasureBandsConfigBase(AnacalMeasureConfigBase):
@@ -482,6 +500,20 @@ class AnacalMeasureTaskBase(PipelineTask):
         with ThreadPoolExecutor(max_workers=self.config.num_workers) as pool:
             return list(pool.map(fn, items))
 
+    def _check_external_kernel_size(self, detection) -> None:
+        """Raise when an external catalog lacks the galaxy size the forced
+        kernel is configured to use.  Checked once up front: an error
+        inside the cell loop only drops the cell."""
+        size_from = self.fpfs.config.kernel_size_from
+        names = detection.dtype.names or ()
+        missing = [c for c in anacal.fpfs.kernel_size_columns(size_from) if c not in names]
+        if missing:
+            raise ValueError(
+                f"fpfs.kernel_size_from={size_from!r} sizes the forced "
+                "kernel with the galaxy size of the detection stage; an "
+                f"external detection catalog must carry it: {missing}"
+            )
+
     def _ingest_external_detection(
         self,
         detection: NDArray,
@@ -514,6 +546,12 @@ class AnacalMeasureTaskBase(PipelineTask):
           PRE-LENSED properties -- truth-catalog quantities in a
           simulation -- may set ``wsel = 1, dwsel_dg = 0``.  The caller
           has to state which case it is.
+
+        With a galaxy-sized forced kernel (``fpfs.kernel_size_from`` =
+        ``"fpfs"`` or ``"model"``) the catalog must also carry that size
+        with its shear response (``anacal.fpfs.KERNEL_SIZE_COLUMNS``):
+        no detection stage runs that could measure it.
+        (:meth:`_check_external_kernel_size` raises when it is missing).
 
         Everything else (fluxes, moments, mask fractions) is filled by
         measurement downstream.
@@ -752,9 +790,9 @@ class AnacalMeasureTaskBase(PipelineTask):
         the rows on that same value.
         """
         # The shapelet kernel of the forced measurement follows THIS band's
-        # PSF (the flux_gauss kernels stay fixed): hand the band's
-        # PSF-derived width over, from the same model fit the detection
-        # kernel uses.
+        # PSF (the flux_gauss kernels stay fixed), whatever
+        # fpfs.kernel_size_from: hand the band's PSF-derived width over,
+        # from the same model fit the detection kernel uses.
         psf = np.asarray(data["psf_array"])
         psf_sigma = (
             self.anacal.psf_sigma_arcsec(psf, data["pixel_scale"])

@@ -73,6 +73,14 @@ DETECTION_KEEP_COLUMNS: tuple[str, ...] = (
     "fpfs_m2",
     "fpfs_dm2_dg1",
     "fpfs_dm2_dg2",
+    # Galaxy size sigma_g^2 [arcsec^2] from m0 and m2: sizes the forced
+    # kernel with fpfs.kernel_size_from = "fpfs".
+    "fpfs_size2",
+    "fpfs_dsize2_dg1",
+    "fpfs_dsize2_dg2",
+    "fpfs_size2_err",
+    "fpfs_dsize2_err_dg1",
+    "fpfs_dsize2_err_dg2",
     # Flags.
     "n_mask_base",
     "n_mask_discontinuity",

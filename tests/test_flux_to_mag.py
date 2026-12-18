@@ -133,6 +133,35 @@ def test_mag_shear_response():
     np.testing.assert_allclose(dmag_dg1[ok], fd[ok], rtol=1e-4, atol=1e-7)
 
 
+def test_mag_err_response_to_the_flux_error():
+    """A flux error that moves with the shear adds its own term: the total
+    is the finite difference of the magnitude error; a source without an
+    error (a skipped row) gets no response, not a NaN."""
+    rng = np.random.RandomState(3)
+    flux = np.geomspace(10.0, 1e5, 200)
+    df = 0.3 * flux * rng.normal(size=200)
+    err = rng.uniform(0.5, 2.0, size=200)
+    derr = 0.4 * rng.normal(size=200)
+    out = mag_shear_response(
+        flux, df, -df, MAG_ZERO, flux_err=err,
+        dflux_err_dg1=derr, dflux_err_dg2=-derr,
+    )
+    h = 1e-5
+    up, dn = (
+        flux_to_mag(flux + s * df, MAG_ZERO, flux_err=err + s * derr)[1]
+        for s in (h, -h)
+    )
+    fd = (up - dn) / (2.0 * h)
+    np.testing.assert_allclose(out[4], fd, rtol=1e-6, atol=1e-9)
+    np.testing.assert_allclose(out[5], -fd, rtol=1e-6, atol=1e-9)
+    zero = np.zeros(3)
+    out = mag_shear_response(
+        zero, zero, zero, MAG_ZERO, flux_err=zero,
+        dflux_err_dg1=zero, dflux_err_dg2=zero,
+    )
+    assert np.all(np.isfinite(out[4])) and np.all(np.isfinite(out[5]))
+
+
 def test_mag_shear_response_no_flux_err():
     """flux_err=None -> sigma_m and its responses are None; dmag_dg is
     still returned."""

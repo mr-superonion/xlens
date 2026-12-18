@@ -838,6 +838,7 @@ class MeasureCoaddsPipe(AnacalMeasureTaskBase):
             ]
             # Pixel positions come from ra/dec through THIS exposure's
             # WCS; whatever the catalog carried is overwritten.
+            self._check_external_kernel_size(detection)
             det_use = self._ingest_external_detection(
                 detection,
                 exposure.getWcs(),

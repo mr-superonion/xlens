@@ -617,7 +617,8 @@ class MergePipe(PipelineTask):
           we keep ``{b}_flux_fpfs1``, ``{b}_dflux_fpfs1_dg1``,
           ``{b}_dflux_fpfs1_dg2``, ``{b}_flux_fpfs1_err``, and the flux
           S/N ``{b}_s2n_fpfs1``, ``{b}_ds2n_fpfs1_dg1``,
-          ``{b}_ds2n_fpfs1_dg2``.
+          ``{b}_ds2n_fpfs1_dg2``; ``{b}_dflux_fpfs1_err_dg{1,2}`` when
+          present.
         - Gaussian model fit of the detection image, when present:
           ``model_flux``, ``model_mxx``, ``model_myy``, ``model_mxy`` and
           their ``_dg1`` / ``_dg2`` shear derivatives.  The spin-2 part
@@ -627,8 +628,8 @@ class MergePipe(PipelineTask):
         - Photo-z columns appended by ``_join_photoz`` (when present).
 
         Per-band shapes/moments, the detection-band raw FPFS columns
-        (``fpfs_e*``, ``fpfs_m*``) and the intermediate band-combined
-        moments (``fpfs1_m00`` etc.) are dropped.
+        (``fpfs_e*``, ``fpfs_m*``, ``fpfs_size2``) and the intermediate
+        band-combined moments (``fpfs1_m00`` etc.) are dropped.
 
         Rows are filtered by ``is_primary`` and ``wsel > 1e-5`` so that
         downstream consumers do not need to repeat those cuts.
@@ -739,6 +740,12 @@ class MergePipe(PipelineTask):
                     f"{b}_dmag_fpfs1_err_dg1",
                     f"{b}_dmag_fpfs1_err_dg2",
                 ]
+            )
+            # Shear response of the flux error (zero unless the kernel is
+            # sized per galaxy); optional, older catalogs lack it.
+            keep.extend(
+                c for c in (f"{b}_dflux_fpfs1_err_dg1", f"{b}_dflux_fpfs1_err_dg2")
+                if c in catalog.colnames
             )
             # Other flux families the measurement carries (the
             # flux-only kernels flux_gauss1/2, a second fixed kernel
@@ -990,6 +997,9 @@ class MergePipe(PipelineTask):
                 dF[c] += (dwhat[:, i, c - 1] * fb
                           + wb * np.asarray(catalog[f"{b}_dflux_fpfs1_dg{c}"], dtype=np.float64))
                 dV[c] += 2.0 * wb * dwhat[:, i, c - 1] * sg * sg
+                dsg = f"{b}_dflux_fpfs1_err_dg{c}"
+                if dsg in catalog.colnames:
+                    dV[c] += 2.0 * wb * wb * sg * np.asarray(catalog[dsg], dtype=np.float64)
         m00, m20, m22c, m22s = (M[X] for X in moms)
         dm00_dg1, dm00_dg2 = dM[("m00", 1)], dM[("m00", 2)]
         dm20_dg1, dm20_dg2 = dM[("m20", 1)], dM[("m20", 2)]
@@ -1169,6 +1179,7 @@ class MergePipe(PipelineTask):
             # from.
             for col in (
                 f"{b}_dflux_fpfs1_dg2",
+                f"{b}_dflux_fpfs1_err_dg2",
                 f"{b}_ds2n_fpfs1_dg2",
                 f"{b}_dmag_fpfs1_dg2",
                 f"{b}_dmag_fpfs1_err_dg2",

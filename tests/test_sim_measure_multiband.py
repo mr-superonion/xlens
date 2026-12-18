@@ -23,7 +23,6 @@ on is ``lsst_i`` rather than ``i_ab``.
 
 from types import SimpleNamespace
 
-import anacal
 import numpy as np
 import pytest
 from lsst.skymap.discreteSkyMap import (
@@ -100,20 +99,18 @@ def _simulate(skymap, truth, band):
 
 def _measure(
     handles, skymap, detection_bands, sigma_arcsec=None, return_pipe=False,
-    adaptive=False,
+    size_from="psf", sigma_min=0.38 * np.sqrt(2.0),
 ):
     config = MeasureCoaddsPipeConfig()
     config.anacal.force_size = False
-    # the adaptive kernel takes its size from the Gaussian fit
-    config.anacal.num_epochs = 5 if adaptive else 0
+    # a model-sized kernel takes its size from the Gaussian fit
+    config.anacal.num_epochs = 5 if size_from == "model" else 0
     config.anacal.do_noise_bias_correction = False
     if sigma_arcsec is not None:
         config.anacal.sigma_arcsec = sigma_arcsec
-    config.fpfs.sigma_shapelets1 = 0.38 * np.sqrt(2.0)
+    config.fpfs.sigma_shapelets1 = sigma_min
     config.fpfs.do_noise_bias_correction = False
-    config.fpfs.adaptive_sigma = adaptive
-    if adaptive:
-        config.fpfs.adaptive_fpfs_kernel_ratio = 1.5  # afpfs2 as well
+    config.fpfs.kernel_size_from = size_from
     config.detection_bands = detection_bands
     config.validate()
 
@@ -371,6 +368,9 @@ def test_sigma_shapelets_validation():
     config = MeasureCoaddsPipeConfig()
     with pytest.raises(Exception, match="sigma_shapelets1"):
         config.validate()
+    # the galaxy-sized kernels do not use it
+    config.fpfs.kernel_size_from = "fpfs"
+    config.validate()
 
 
 def test_detection_bands_validation():
@@ -392,51 +392,173 @@ def test_detection_bands_validation():
         config.validate()
 
 
-def test_adaptive_kernel_through_the_pipe(scene):
-    """fpfs.adaptive_sigma adds the afpfs1 columns per band, sized from
-    the detector's fit, next to the unchanged fpfs1 ones."""
+def _point_source_kernel(scene, band):
+    """sqrt(2) x the PSF width of a band: the kernel of a star."""
+    exp = scene.exposures[band]
+    psf = exp.getPsf().computeKernelImage(exp.getBBox().getCenter()).array
+    return np.sqrt(2.0) * MeasureCoaddsPipe(
+        config=_validatable_config()
+    ).anacal.get_sigma_arcsec(psf, PIXEL_SCALE)
+
+
+@pytest.mark.parametrize(
+    "size_from,detection_bands",
+    [("fpfs", BANDS), ("fpfs", ["i"]), ("model", ["i"])],
+)
+def test_galaxy_sized_kernel_through_the_pipe(
+    scene, measured, size_from, detection_bands,
+):
+    """fpfs.kernel_size_from: the kernel of a galaxy in a band is that
+    band's own PSF plus the one size the detection stage measured;
+    everything but the fpfs1 columns is that of the PSF-sized run.  Both
+    ways the force stage gets a band's inputs are covered: the detection
+    preparation (all bands detect) and a fresh prepare."""
     handles = make_exposure_handles(
         scene.exposures, tract=TRACT_ID, patch=PATCH_ID, skyMap=scene.skymap,
     )
-    cat = _measure(handles, scene.skymap, ["i"], adaptive=True)
-    names = cat.dtype.names
-    extra = [n for n in names if "afpfs" in n]
-    # forced measurement runs on every band, whatever detection_bands;
-    # afpfs1 and afpfs2 (ratio 1.5), each with the six magnitude columns
-    # every flux family gets (add_magnitude_columns)
-    n_mag = 6
-    assert len(extra) == 2 * (
-        len(anacal.fpfs._adaptive_columns) + n_mag
-    ) * len(BANDS)
-    assert "lsst_i_afpfs1_e1" in names and "s2n_afpfs1" not in names
-    assert "lsst_i_s2n_afpfs1" in names
-    s1 = np.asarray(cat["lsst_i_afpfs1_sigma"])
-    s2 = np.asarray(cat["lsst_i_afpfs2_sigma"])
-    # The adaptive floor is the band's shapelet kernel, which follows the
-    # band's PSF (sqrt(2) x the PSF-derived width) and is never below the
-    # configured sigma_shapelets1.
-    assert np.min(s1) >= 0.38 * np.sqrt(2.0)
-    floor = 0.999 * float(np.min(s1))
-    # the larger ratio gives the larger kernel wherever the fitted size
-    # lifts afpfs1 off the floor (a noisy fit can put T at or below zero)
-    off_floor = s1 > 1.02 * floor
-    assert off_floor.sum() > 100
-    assert np.all(s2[off_floor] > s1[off_floor])
-    sigma = np.asarray(cat["lsst_i_afpfs1_sigma"])
-    assert np.all(sigma > floor) and np.all(sigma < 3.0 * floor)
-    assert np.any(cat["lsst_i_afpfs1_dsigma_dg1"] != 0.0)
-    for n in extra:
-        column = np.asarray(cat[n])
-        if n.endswith(("_q1", "_q2", "_dq1_dg1", "_dq1_dg2", "_dq2_dg1",
-                       "_dq2_dg2", "_dm42c_dg1", "_dm42c_dg2",
-                       "_dm42s_dg1", "_dm42s_dg2")):
-            assert np.all(np.isnan(column)), n
-        else:
-            assert np.all(np.isfinite(column)), n
-    # a larger kernel: smaller |e| on average than the fixed one
-    assert np.mean(np.abs(cat["lsst_i_afpfs1_e1"])) < np.mean(
-        np.abs(cat["lsst_i_fpfs1_e1"])
+    one = measured.multi if detection_bands == BANDS else measured.single
+    two = _measure(
+        handles, scene.skymap, detection_bands, size_from=size_from,
     )
+    assert tuple(
+        n for n in two.dtype.names if n in one.dtype.names
+    ) == one.dtype.names
+    assert len(two) == len(one) > 100
+    new = [n for n in two.dtype.names if n not in one.dtype.names]
+    assert sorted(new) == sorted(
+        f"lsst_{b}_fpfs1_{c}"
+        for b in BANDS for c in ("sigma", "dsigma_dg1", "dsigma_dg2")
+    )
+    # away from its smooth bounds the kernel is the point-source one of
+    # the band's PSF plus the exported size; never below the former
+    size2 = (
+        two["fpfs_size2"] if size_from == "fpfs"
+        else 0.5 * (two["model_mxx"] + two["model_myy"])
+    )
+    starts = {b: _point_source_kernel(scene, b) for b in BANDS}
+    for b, start in starts.items():
+        sigma = np.asarray(two[f"lsst_{b}_fpfs1_sigma"])
+        free = (size2 > 0.3 * start**2) & (size2 < 4.0 * start**2)
+        assert free.sum() > 50
+        np.testing.assert_allclose(
+            sigma[free] ** 2, start**2 + size2[free], rtol=1e-3
+        )
+        assert np.all(sigma > start) and np.all(sigma < 3.001 * start)
+    assert np.any(two["lsst_i_fpfs1_dsigma_dg1"] != 0.0)
+    # the flux error moves with the shear only where the size's noise is
+    # known; S/N and the magnitude error follow it
+    for b in BANDS:
+        assert np.all(one[f"lsst_{b}_dflux_fpfs1_err_dg1"] == 0.0)
+        derr = two[f"lsst_{b}_dflux_fpfs1_err_dg1"]
+        assert np.any(derr != 0.0) == (size_from == "fpfs")
+        flux, err = two[f"lsst_{b}_flux_fpfs1"], two[f"lsst_{b}_flux_fpfs1_err"]
+        np.testing.assert_allclose(two[f"lsst_{b}_s2n_fpfs1"], flux / err, rtol=1e-12)
+        if size_from == "fpfs":
+            np.testing.assert_allclose(
+                two[f"lsst_{b}_ds2n_fpfs1_dg1"],
+                two[f"lsst_{b}_dflux_fpfs1_dg1"] / err - flux * derr / err**2,
+                rtol=1e-8, atol=1e-8,
+            )
+    nan_family = (
+        "_q1", "_q2", "_dq1_dg1", "_dq1_dg2", "_dq2_dg1", "_dq2_dg2",
+        "_dm42c_dg1", "_dm42c_dg2", "_dm42s_dg1", "_dm42s_dg2",
+    )
+    changed = 0
+    for n in one.dtype.names:
+        a, b = np.asarray(one[n]), np.asarray(two[n])
+        if "fpfs1" in n:
+            if n.endswith(nan_family):
+                assert np.all(np.isnan(b)), n
+            else:
+                assert np.all(np.isfinite(b)), n
+                changed += int(np.any(a != b))
+        elif not (size_from == "model" and n.startswith(("model_", "x", "ra", "dec"))):
+            # detection, flux_gauss, masks (the model run fits, so its
+            # model columns differ from the unfitted ones)
+            np.testing.assert_array_equal(a, b, err_msg=n)
+    assert changed > 30 * len(BANDS)
+    # a wider kernel: smaller |e| on average than the fixed one
+    assert np.mean(np.abs(two["lsst_i_fpfs1_e1"])) < np.mean(
+        np.abs(one["lsst_i_fpfs1_e1"])
+    )
+
+
+def test_galaxy_sized_kernel_does_not_depend_on_the_other_bands(scene):
+    handles = make_exposure_handles(
+        scene.exposures, tract=TRACT_ID, patch=PATCH_ID, skyMap=scene.skymap,
+    )
+    all_bands = _measure(handles, scene.skymap, ["i"], size_from="fpfs")
+    only_i = _measure(
+        {"i": handles["i"]}, scene.skymap, ["i"], size_from="fpfs",
+        # no minimum applies to these kernels
+        sigma_min=-1.0,
+    )
+    assert len(only_i) == len(all_bands)
+    for n in only_i.dtype.names:
+        np.testing.assert_array_equal(only_i[n], all_bands[n], err_msg=n)
+
+
+def test_galaxy_sized_kernel_on_external_detections(scene, measured):
+    """An external catalog has no detection stage: it must carry the
+    galaxy size itself, and is then measured with it."""
+    handles = make_exposure_handles(
+        scene.exposures, tract=TRACT_ID, patch=PATCH_ID, skyMap=scene.skymap,
+    )
+    config = _validatable_config()
+    config.anacal.bound = 0
+    config.anacal.do_noise_bias_correction = False
+    config.fpfs.do_noise_bias_correction = False
+    config.fpfs.kernel_size_from = "fpfs"
+    pipe = MeasureCoaddsPipe(config=config)
+    names = ["ra", "dec", "wsel", "dwsel_dg1", "dwsel_dg2"]
+    size = [
+        "fpfs_size2", "fpfs_dsize2_dg1", "fpfs_dsize2_dg2",
+        "fpfs_size2_err", "fpfs_dsize2_err_dg1", "fpfs_dsize2_err_dg2",
+    ]
+    source = measured.single
+
+    def run(columns):
+        det = np.zeros(len(source), dtype=[(c, "f8") for c in columns] + [("is_primary", "?")])
+        for c in columns:
+            det[c] = source[c]
+        return pipe.run(
+            exposure_handles_dict=handles, corr_array=None,
+            skyMap=scene.skymap, tract=TRACT_ID, patch=PATCH_ID,
+            detection=det,
+        ).anacalCatalog
+
+    with pytest.raises(ValueError, match="fpfs_size2"):
+        run(names)
+    cat = run(names + size)
+    internal = _measure(handles, scene.skymap, ["i"], size_from="fpfs")
+    assert len(cat) == len(internal)
+    np.testing.assert_allclose(
+        cat["lsst_i_fpfs1_sigma"], internal["lsst_i_fpfs1_sigma"], rtol=1e-12
+    )
+    # the sky positions round-trip through the WCS
+    np.testing.assert_allclose(
+        cat["lsst_r_flux_fpfs1"], internal["lsst_r_flux_fpfs1"],
+        rtol=1e-6, atol=1e-6 * np.abs(internal["lsst_r_flux_fpfs1"]).max(),
+    )
+
+
+def test_kernel_options_are_validated():
+    config = _validatable_config()
+    config.fpfs.kernel_size_from = "model"
+    config.anacal.force_size = True
+    with pytest.raises(Exception, match="force_size"):
+        config.validate()
+    config.anacal.force_size = False
+    config.validate()
+    config.fpfs.kernel_size_from = "fpfs"
+    config.validate()
+    config.anacal.do_fpfs = False
+    with pytest.raises(Exception, match="do_fpfs"):
+        config.validate()
+    config.anacal.do_fpfs = True
+    config.fpfs.sigma_psf = 0.3
+    with pytest.raises(Exception, match="sigma_psf"):
+        config.validate()
 
 
 def test_fixed_sigma_through_the_pipe(scene, measured):

@@ -42,7 +42,11 @@ def _perband(n=400, seed=2):
             t[f"{b}_dflux_fpfs1_dg{c}"] = rng.normal(0, 5.0, n)
         t[f"{b}_s2n_fpfs1"] = flux / err
         for c in (1, 2):
-            t[f"{b}_ds2n_fpfs1_dg{c}"] = t[f"{b}_dflux_fpfs1_dg{c}"] / err
+            t[f"{b}_dflux_fpfs1_err_dg{c}"] = rng.normal(0, 0.3, n)
+            t[f"{b}_ds2n_fpfs1_dg{c}"] = (
+                t[f"{b}_dflux_fpfs1_dg{c}"]
+                - flux * t[f"{b}_dflux_fpfs1_err_dg{c}"] / err
+            ) / err
         for col in (f"{b}_mag_fpfs1", f"{b}_dmag_fpfs1_dg1", f"{b}_dmag_fpfs1_dg2",
                     f"{b}_mag_fpfs1_err", f"{b}_dmag_fpfs1_err_dg1", f"{b}_dmag_fpfs1_err_dg2"):
             t[col] = rng.normal(size=n)
@@ -60,7 +64,11 @@ def _sheared(t, c, sign):
         for X in ("m00", "m20", "m22c", "m22s"):
             u[f"{b}_{p}{X}"] = t[f"{b}_{p}{X}"] + sign * DG * t[f"{b}_{p}d{X}_dg{c}"]
         u[f"{b}_flux_fpfs1"] = t[f"{b}_flux_fpfs1"] + sign * DG * t[f"{b}_dflux_fpfs1_dg{c}"]
-        u[f"{b}_s2n_fpfs1"] = u[f"{b}_flux_fpfs1"] / t[f"{b}_flux_fpfs1_err"]
+        u[f"{b}_flux_fpfs1_err"] = (
+            t[f"{b}_flux_fpfs1_err"]
+            + sign * DG * t[f"{b}_dflux_fpfs1_err_dg{c}"]
+        )
+        u[f"{b}_s2n_fpfs1"] = u[f"{b}_flux_fpfs1"] / u[f"{b}_flux_fpfs1_err"]
     u["wsel"] = t["wsel"] + sign * DG * t[f"dwsel_dg{c}"]
     return u
 

@@ -1104,6 +1104,7 @@ class MeasureCellCoaddsPipe(AnacalMeasureTaskBase):
             # (cell inner bboxes are in that frame); whatever the
             # catalog carried is overwritten.  This runs BEFORE the mask
             # stamping below, which samples at x1/x2.
+            self._check_external_kernel_size(detection)
             det_use = self._ingest_external_detection(
                 detection, skyMap[tract].getWcs(), pixel_scale,
             )

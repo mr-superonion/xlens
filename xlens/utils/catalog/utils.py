@@ -135,6 +135,8 @@ def mag_shear_response(
     a_ext: NDArray | None = None,
     m_knee: float = MAG_KNEE,
     m_cap: float = MAG_CAP,
+    dflux_err_dg1: NDArray | None = None,
+    dflux_err_dg2: NDArray | None = None,
 ) -> tuple[
     NDArray,
     NDArray | None,
@@ -154,10 +156,13 @@ def mag_shear_response(
         dmag_dg{c} = dmag_dflux * dflux_dg{c}
 
     and the magnitude-error response follows from ``sigma_m = MAG_ERR_FAC *
-    flux_err / flux_eff`` (with ``flux_err`` shear-independent)::
+    flux_err / flux_eff``::
 
         dsigma_m_dg{c} = (ln10 / 2.5) * sigma_m * dmag_dg{c}
-                       = sigma_m * dmag_dg{c} / MAG_ERR_FAC
+                         + sigma_m * dflux_err_dg{c} / flux_err
+
+    where the last term is left out without ``dflux_err_dg{c}``
+    (``flux_err`` shear-independent).
 
     ``sigma_m``, ``dsigma_m_dg1`` and ``dsigma_m_dg2`` are ``None`` when
     ``flux_err`` is ``None``.
@@ -172,6 +177,12 @@ def mag_shear_response(
         return mag, None, dmag_dg1, dmag_dg2, None, None
     dsigma_m_dg1 = sigma_m * dmag_dg1 / MAG_ERR_FAC
     dsigma_m_dg2 = sigma_m * dmag_dg2 / MAG_ERR_FAC
+    if dflux_err_dg1 is not None and dflux_err_dg2 is not None:
+        # skipped sources have zero flux_err and no response
+        good = flux_err > 0
+        per_err = np.divide(sigma_m, flux_err, out=np.zeros_like(sigma_m), where=good)
+        dsigma_m_dg1 = dsigma_m_dg1 + per_err * dflux_err_dg1
+        dsigma_m_dg2 = dsigma_m_dg2 + per_err * dflux_err_dg2
     return mag, sigma_m, dmag_dg1, dmag_dg2, dsigma_m_dg1, dsigma_m_dg2
 
 
@@ -210,7 +221,9 @@ def add_magnitude_columns(
         {b}_mag_{fam}_err      {b}_dmag_{fam}_err_dg1    {b}_dmag_{fam}_err_dg2
 
     where ``dmag_{fam}_dg{c} = dmag_dflux * dflux_{fam}_dg{c}`` and
-    ``dmag_{fam}_err_dg{c} = (ln10/2.5) * mag_err * dmag_{fam}_dg{c}``.
+    ``dmag_{fam}_err_dg{c} = (ln10/2.5) * mag_err * dmag_{fam}_dg{c}``, plus
+    ``mag_err * dflux_{fam}_err_dg{c} / flux_err`` when the catalog carries
+    the response of the flux error.
 
     The three ``mag_err`` columns are added only when ``{b}_flux_{fam}_err``
     is present. The ``_err`` suffix mirrors the flux convention
@@ -242,8 +255,15 @@ def add_magnitude_columns(
             dflux_dg2 = np.asarray(catalog[d2], dtype=np.float64)
             ecol = f"{b}_flux_{fam}_err"
             flux_err = np.asarray(catalog[ecol], dtype=np.float64) if ecol in nameset else None
+            dcols = [f"{b}_dflux_{fam}_err_dg{c}" for c in (1, 2)]
+            derr = {}
+            if flux_err is not None and all(c in nameset for c in dcols):
+                derr = {
+                    f"dflux_err_dg{c}": np.asarray(catalog[name], dtype=np.float64)
+                    for c, name in zip((1, 2), dcols)
+                }
             mag, sigma_mag, dmag_dg1, dmag_dg2, dsig_dg1, dsig_dg2 = mag_shear_response(
-                flux, dflux_dg1, dflux_dg2, mag_zero, flux_err=flux_err
+                flux, dflux_dg1, dflux_dg2, mag_zero, flux_err=flux_err, **derr
             )
             new_names += [f"{b}_mag_{fam}", f"{b}_dmag_{fam}_dg1", f"{b}_dmag_{fam}_dg2"]
             new_cols += [mag, dmag_dg1, dmag_dg2]
