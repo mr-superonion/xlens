@@ -113,7 +113,7 @@ def DP2_nosim_gaia_radius(mag: NDArray) -> NDArray:
     # fit defined in LSST pixels (0.2 arcsec/pixel) -> arcsec
     return 0.2 * np.select(
         [mag < 9, mag < 11, mag <= 21],
-        [900, 10 ** (-0.382 * mag + 6.36), 10 ** (-0.067 * bmag + 2.917)],
+        [900, 10 ** (-0.382 * mag + 6.36), 10 ** (-0.067 * mag + 2.917)],
         default=0.0,
     )
 
