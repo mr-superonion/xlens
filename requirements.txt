@@ -6,7 +6,7 @@ astropy
 fitsio
 lenstronomy
 matplotlib
-anacal==0.8.5
+anacal==0.8.6
 pyccl
 namaster
 scikit-learn
