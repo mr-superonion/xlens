@@ -40,8 +40,8 @@ GAMMA_RISK = 0.15
 
 def _loss_best(
     zx: np.ndarray | float,
-    z_grids: np.ndarray = Z_GRIDS,
-    inv1pz: np.ndarray = INV1PZ,
+    z_grids: np.ndarray,
+    inv1pz: np.ndarray,
     *,
     derivs: bool = False,
 ):
@@ -78,16 +78,15 @@ def risk(
     zx: float,
     p_norm: np.ndarray,
     z_grids: np.ndarray = Z_GRIDS,
-    inv1pz: np.ndarray = INV1PZ,
 ) -> float:
-    loss_vec = _loss_best(zx, z_grids, inv1pz)
+    z_grids = np.asarray(z_grids, dtype=float)
+    loss_vec = _loss_best(zx, z_grids, 1.0 / (1.0 + z_grids))
     return float(simpson(y=p_norm * loss_vec, x=z_grids))
 
 
 def get_zbest_newton(
     p_norm: np.ndarray,
     z_grids: np.ndarray = Z_GRIDS,
-    inv1pz: np.ndarray | None = None,
     n_iter: int = 5,
     chunk: int = 1024,
 ) -> np.ndarray:
@@ -97,19 +96,17 @@ def get_zbest_newton(
     n_iter: number of Newton steps to polish the global minimum once the
         grid minimum is found.
     """
-    is_default = (
-        z_grids.shape == Z_GRIDS.shape
-        and (z_grids is Z_GRIDS or np.array_equal(z_grids, Z_GRIDS))
-        and (inv1pz is None or inv1pz is INV1PZ)
-    )
-
-    # precompute weights and loss matrix (or use default values)
-    if is_default:
-        inv1pz = INV1PZ
-        q, loss = SIMPSON_W, LOSS_GRID
+    z_grids = np.asarray(z_grids, dtype=float)
+    # 1 / (1 + z) always comes from the input grid; the precomputed weights
+    # and loss matrix are reused only when the grid is the default one
+    if z_grids is Z_GRIDS or (
+        z_grids.shape == Z_GRIDS.shape and np.array_equal(z_grids, Z_GRIDS)
+    ):
+        inv1pz, q, loss = INV1PZ, SIMPSON_W, LOSS_GRID
     else:
-        inv1pz = 1.0 / (1.0 + z_grids) if inv1pz is None else inv1pz
-        q, loss = _simpson_weights(z_grids), _loss_best(z_grids, z_grids, inv1pz)
+        inv1pz = 1.0 / (1.0 + z_grids)
+        q = _simpson_weights(z_grids)
+        loss = _loss_best(z_grids, z_grids, inv1pz)
     dz = float(np.max(np.diff(z_grids))) if len(z_grids) > 1 else 0.0
 
     p2d = np.atleast_2d(np.asarray(p_norm))
@@ -149,7 +146,6 @@ def get_zbest_newton(
 def get_point_estimate(
     p: np.ndarray,
     z_grids: np.ndarray = Z_GRIDS,
-    inv1pz: np.ndarray = INV1PZ,
 ):
     total = float(np.sum(p))
     if (not np.isfinite(total)) or total <= 0.0:
@@ -161,7 +157,7 @@ def get_point_estimate(
     z025, z160, z500, z840, z975 = np.interp(PROBS, cdf, z_grids)
     # mode (peak on grid)
     zmode = z_grids[int(np.argmax(p))]
-    zbest = float(get_zbest_newton(p_norm, z_grids, inv1pz)[0])
+    zbest = float(get_zbest_newton(p_norm, z_grids)[0])
     return (zmode, z025, z160, z500, z840, z975, zbest)
 
 
@@ -200,13 +196,13 @@ def get_point_estimates_from_pdfs(
     for i, p in enumerate(pdfs):
         total = float(np.sum(p))
         if (not np.isfinite(total)) or total <= 0.0:
-            continue # skip in case invalid PDF
+            continue  # skip in case invalid PDF
         cdf = np.cumsum(np.asarray(p, dtype=float) / total)
         z025[i], z160[i], z500[i], z840[i], z975[i] = np.interp(
             PROBS, cdf, z_grids
         )
         zmode[i] = z_grids[int(np.argmax(p))]
-    ok = np.isfinite(zmode) # skipped sources == NaN in zmode, zbest...
+    ok = np.isfinite(zmode)  # skipped sources == NaN in zmode, zbest...
     zbest[ok] = get_zbest_newton(pdfs[ok], z_grids)
     return {
         "zmode": zmode,
