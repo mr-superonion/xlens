@@ -38,27 +38,38 @@ INV1PZ = 1.0 / (1.0 + Z_GRIDS)  # precompute once
 GAMMA_RISK = 0.15
 
 
+def _delz(
+    zx: np.ndarray | float,
+    z_grids: np.ndarray,
+    inv1pz: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Return ``(delz, inv1pz_g)`` with delz = (zx - z) * inv1pz_g and
+    inv1pz_g = inv1pz / gamma; zx broadcasts along a new last axis."""
+    inv1pz_g = inv1pz / GAMMA_RISK
+    delz = (np.asarray(zx, dtype=float)[..., None] - z_grids) * inv1pz_g
+    return delz, inv1pz_g
+
+
 def _loss_best(
     zx: np.ndarray | float,
     z_grids: np.ndarray,
     inv1pz: np.ndarray,
-    *,
-    derivs: bool = False,
-):
-    """Tanaka+18 loss d0 = delz^2 / (1 + delz^2) = 1 - 1 / (1 + delz^2).
+) -> np.ndarray:
+    """Tanaka+18 loss = delz^2 / (1 + delz^2) = 1 - 1 / (1 + delz^2)."""
+    delz, _ = _delz(zx, z_grids, inv1pz)
+    delz2 = delz * delz
+    return delz2 / (1.0 + delz2)
 
-    Here delz = (zx - z) * inv1pz_g with inv1pz_g = inv1pz / gamma.
-    When ``derivs=True``, returns ``(d1, d2)`` =
-    ``(d(loss)/dzx, d^2(loss)/dzx^2)``.
-    """
-    inv1pz_g = inv1pz / GAMMA_RISK
-    delz = (np.asarray(zx, dtype=float)[..., None] - z_grids) * inv1pz_g
+
+def _loss_best_derivs(
+    zx: np.ndarray | float,
+    z_grids: np.ndarray,
+    inv1pz: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Return ``(d(loss)/dzx, d^2(loss)/dzx^2)`` of the Tanaka+18 loss."""
+    delz, inv1pz_g = _delz(zx, z_grids, inv1pz)
     delz2 = delz * delz
     op_delz2 = 1.0 + delz2
-    if not derivs:
-        # d0 = loss = delz^2 / (1 + delz^2) = 1 - 1 / (1 + delz^2)
-        d0 = delz2 / op_delz2
-        return d0
     # d1 = d(loss)/dzx = 2*delz / (1 + delz^2)^2 * inv1pz_g
     d1 = (2.0 * delz / (op_delz2 * op_delz2)) * inv1pz_g
     # d2 = d^2(loss)/dzx^2 = 2*(1 - 3*delz^2) / (1 + delz^2)^3 * inv1pz_g^2
@@ -129,7 +140,7 @@ def get_zbest_newton(
         # 2) refine the redshift w/ Newton inside [lo, hi] once it's found
         z = z0.copy()
         for _ in range(n_iter):
-            d1, d2 = _loss_best(z, z_grids, inv1pz, derivs=True)
+            d1, d2 = _loss_best_derivs(z, z_grids, inv1pz)
             # r1 = ∫ p_norm(z) * d(loss)/dzx dz
             r1 = np.sum(w * d1, axis=1)
             # r2 = ∫ p_norm(z) * d^2(loss)/dzx^2 dz
