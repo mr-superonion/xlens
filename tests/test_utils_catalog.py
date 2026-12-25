@@ -40,7 +40,7 @@ def test_pz_point_estimates():
     out = xlens.utils.catalog.redshift.get_point_estimates_from_pdfs(pdfs)
     key_target = ['zmode', 'z025', 'z160', 'z500', 'z840', 'z975', 'zbest']
     assert list(out.keys()) == key_target
-    zbest_target = np.array([4.28967696, 0.72257506, 1.52362052])
+    zbest_target = np.array([0.32416003, 0.72257517, 1.52361914])
     np.testing.assert_almost_equal(
         out["zbest"],
         zbest_target,
@@ -71,7 +71,7 @@ def test_pz():
     )
     key_target = ['zmode', 'z025', 'z160', 'z500', 'z840', 'z975', 'zbest']
     assert list(out.keys()) == key_target
-    zbest_target = np.array([4.28967696, 0.72257506, 1.52362052])
+    zbest_target = np.array([0.32416003, 0.72257517, 1.52361914])
     np.testing.assert_almost_equal(
         out["zbest"],
         zbest_target,

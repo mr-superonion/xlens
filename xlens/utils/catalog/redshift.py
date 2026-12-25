@@ -24,7 +24,6 @@ from abc import ABC, abstractmethod
 
 import numpy as np
 from scipy.integrate import simpson
-from scipy.optimize import minimize_scalar
 
 from ..bands import physical_band, survey_of
 from ..constants import MAG_ZERO_AB
@@ -39,43 +38,137 @@ INV1PZ = 1.0 / (1.0 + Z_GRIDS)  # precompute once
 GAMMA_RISK = 0.15
 
 
+def _delz(
+    zx: np.ndarray | float,
+    z_grids: np.ndarray,
+    inv1pz: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Return ``(delz, inv1pz_g)`` with delz = (zx - z) * inv1pz_g and
+    inv1pz_g = inv1pz / gamma; zx broadcasts along a new last axis."""
+    inv1pz_g = inv1pz / GAMMA_RISK
+    delz = (np.asarray(zx, dtype=float)[..., None] - z_grids) * inv1pz_g
+    return delz, inv1pz_g
+
+
+def _loss_best(
+    zx: np.ndarray | float,
+    z_grids: np.ndarray,
+    inv1pz: np.ndarray,
+) -> np.ndarray:
+    """Tanaka+18 loss = delz^2 / (1 + delz^2) = 1 - 1 / (1 + delz^2)."""
+    delz, _ = _delz(zx, z_grids, inv1pz)
+    delz2 = delz * delz
+    return delz2 / (1.0 + delz2)
+
+
+def _loss_best_derivs(
+    zx: np.ndarray | float,
+    z_grids: np.ndarray,
+    inv1pz: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Return ``(d(loss)/dzx, d^2(loss)/dzx^2)`` of the Tanaka+18 loss."""
+    delz, inv1pz_g = _delz(zx, z_grids, inv1pz)
+    delz2 = delz * delz
+    op_delz2 = 1.0 + delz2
+    # d1 = d(loss)/dzx = 2*delz / (1 + delz^2)^2 * inv1pz_g
+    d1 = (2.0 * delz / (op_delz2 * op_delz2)) * inv1pz_g
+    # d2 = d^2(loss)/dzx^2 = 2*(1 - 3*delz^2) / (1 + delz^2)^3 * inv1pz_g^2
+    d2 = (2.0 * (1.0 - 3.0 * delz2) / (op_delz2**3)) * (inv1pz_g * inv1pz_g)
+    return d1, d2
+
+
+def _simpson_weights(z_grids: np.ndarray) -> np.ndarray:
+    return simpson(np.eye(len(z_grids), dtype=float), x=z_grids, axis=1)
+
+
+SIMPSON_W = _simpson_weights(Z_GRIDS)
+LOSS_GRID = _loss_best(Z_GRIDS, Z_GRIDS, INV1PZ)
+
+
 def risk(
     zx: float,
     p_norm: np.ndarray,
     z_grids: np.ndarray = Z_GRIDS,
-    inv1pz: np.ndarray = INV1PZ,
 ) -> float:
-    # loss = 1 - 1/(1 + (( (zx-z)/(1+z) )/gamma)^2)
-    dz = (zx - z_grids) * inv1pz
-    t = dz / GAMMA_RISK
-    t2 = t * t
-    loss_vec = t2 / (1.0 + t2)  # same as 1 - 1/(1+t2)
+    z_grids = np.asarray(z_grids, dtype=float)
+    loss_vec = _loss_best(zx, z_grids, 1.0 / (1.0 + z_grids))
     return float(simpson(y=p_norm * loss_vec, x=z_grids))
 
 
-def get_point_estimate(
-    p,
+def get_zbest_newton(
+    p_norm: np.ndarray,
     z_grids: np.ndarray = Z_GRIDS,
-    inv1pz: np.ndarray = INV1PZ,
+    n_iter: int = 5,
+    chunk: int = 1024,
+) -> np.ndarray:
+    """Global continuous risk minimum for 1D/2D normalised PDFs.
+
+    chunk: number of rows to process at once.
+    n_iter: number of Newton steps to polish the global minimum once the
+        grid minimum is found.
+    """
+    z_grids = np.asarray(z_grids, dtype=float)
+    # 1 / (1 + z) always comes from the input grid; the precomputed weights
+    # and loss matrix are reused only when the grid is the default one
+    if z_grids is Z_GRIDS or (
+        z_grids.shape == Z_GRIDS.shape and np.array_equal(z_grids, Z_GRIDS)
+    ):
+        inv1pz, q, loss = INV1PZ, SIMPSON_W, LOSS_GRID
+    else:
+        inv1pz = 1.0 / (1.0 + z_grids)
+        q = _simpson_weights(z_grids)
+        loss = _loss_best(z_grids, z_grids, inv1pz)
+    dz = float(np.max(np.diff(z_grids))) if len(z_grids) > 1 else 0.0
+
+    p2d = np.atleast_2d(np.asarray(p_norm))
+    out = np.empty(len(p2d), dtype=float)
+
+    for i in range(0, len(p2d), chunk):
+        # weight the PDFs by the Simpson integration weights
+        w = np.asarray(p2d[i : i + chunk], dtype=float) * q
+        norm = np.sum(w, axis=1)
+        if not (np.all(np.isfinite(w)) and np.all(norm > 0.0)):
+            raise ValueError("p_norm must be finite with positive integral")
+        w = w / norm[:, None]
+
+        # 1) find the interval for the global minimum of the risk on the grid,
+        # then clamp so Newton searches inside the minimum-risk interval
+        z0 = z_grids[np.argmin(w @ loss.T, axis=1)]
+        lo = np.maximum(z_grids[0], z0 - dz)
+        hi = np.minimum(z_grids[-1], z0 + dz)
+
+        # 2) refine the redshift w/ Newton inside [lo, hi] once it's found
+        z = z0.copy()
+        for _ in range(n_iter):
+            d1, d2 = _loss_best_derivs(z, z_grids, inv1pz)
+            # r1 = ∫ p_norm(z) * d(loss)/dzx dz
+            r1 = np.sum(w * d1, axis=1)
+            # r2 = ∫ p_norm(z) * d^2(loss)/dzx^2 dz
+            r2 = np.sum(w * d2, axis=1)
+            # newton: z_{n+1} = z_n - r1 / r2, but avoid divide-by-zero
+            step = np.divide(-r1, r2, out=np.zeros_like(r1), where=r2 > 1e-12)
+
+            z = np.clip(z + step, lo, hi)
+
+        out[i : i + chunk] = z
+    return out
+
+
+def get_point_estimate(
+    p: np.ndarray,
+    z_grids: np.ndarray = Z_GRIDS,
 ):
     total = float(np.sum(p))
     if (not np.isfinite(total)) or total <= 0.0:
         return (np.nan, np.nan, np.nan, np.nan, np.nan, np.nan, np.nan)
     # normalized pdf for risk
-    p_norm = p / total
-    # mode (peak on grid)
+    p_norm = np.asarray(p, dtype=float) / total
     # percentiles (CDF from discrete sum)
-    cdf = np.cumsum(p, dtype=float) / total
-    zqs = np.interp(PROBS, cdf, z_grids)
-    # minimize risk
-    res = minimize_scalar(
-        lambda zx: risk(zx, p_norm, z_grids, inv1pz),
-        bounds=(z_grids[0], z_grids[-1]),
-        method="bounded",
-    )
+    cdf = np.cumsum(p_norm)
+    z025, z160, z500, z840, z975 = np.interp(PROBS, cdf, z_grids)
+    # mode (peak on grid)
     zmode = z_grids[int(np.argmax(p))]
-    z025, z160, z500, z840, z975 = zqs
-    zbest = res.x
+    zbest = float(get_zbest_newton(p_norm, z_grids)[0])
     return (zmode, z025, z160, z500, z840, z975, zbest)
 
 
@@ -102,7 +195,6 @@ def get_point_estimates_from_pdfs(
         raise ValueError(
             f"pdfs has {pdfs.shape[1]} grid points but z_grids has {len(z_grids)}"
         )
-    inv1pz = 1.0 / (1.0 + z_grids)
 
     N = pdfs.shape[0]
     zbest = np.full(N, np.nan, dtype=float)
@@ -113,9 +205,16 @@ def get_point_estimates_from_pdfs(
     z840 = np.full(N, np.nan, dtype=float)
     z975 = np.full(N, np.nan, dtype=float)
     for i, p in enumerate(pdfs):
-        zmode[i], z025[i], z160[i], z500[i], z840[i], z975[i], zbest[i] = get_point_estimate(
-            p, z_grids, inv1pz
+        total = float(np.sum(p))
+        if (not np.isfinite(total)) or total <= 0.0:
+            continue  # skip in case invalid PDF
+        cdf = np.cumsum(np.asarray(p, dtype=float) / total)
+        z025[i], z160[i], z500[i], z840[i], z975[i] = np.interp(
+            PROBS, cdf, z_grids
         )
+        zmode[i] = z_grids[int(np.argmax(p))]
+    ok = np.isfinite(zmode)  # skipped sources == NaN in zmode, zbest...
+    zbest[ok] = get_zbest_newton(pdfs[ok], z_grids)
     return {
         "zmode": zmode,
         "z025": z025,

@@ -31,7 +31,7 @@ PHOTOZ_CATALOG = DATA_DIR / "catalog.fits"
 
 # Reference values come from tests/test_catalog.py::test_pz, which uses
 # the same catalog and FlexZBoost model.
-ZBEST_REF = np.array([4.28967696, 0.72257506, 1.52362052])
+ZBEST_REF = np.array([0.32416003, 0.72257517, 1.52361914])
 ZMODE_REF = np.array([0.34, 0.73, 1.53])
 
 
