@@ -97,7 +97,11 @@ def get_zbest_newton(
     n_iter: number of Newton steps to polish the global minimum once the
         grid minimum is found.
     """
-    is_default = z_grids is Z_GRIDS and (inv1pz is None or inv1pz is INV1PZ)
+    is_default = (
+        z_grids.shape == Z_GRIDS.shape
+        and (z_grids is Z_GRIDS or np.array_equal(z_grids, Z_GRIDS))
+        and (inv1pz is None or inv1pz is INV1PZ)
+    )
 
     # precompute weights and loss matrix (or use default values)
     if is_default:
@@ -108,12 +112,17 @@ def get_zbest_newton(
         q, loss = _simpson_weights(z_grids), _loss_best(z_grids, z_grids, inv1pz)
     dz = float(np.max(np.diff(z_grids))) if len(z_grids) > 1 else 0.0
 
-    p2d = np.atleast_2d(np.asarray(p_norm, dtype=float))
+    p2d = np.atleast_2d(np.asarray(p_norm))
     out = np.empty(len(p2d), dtype=float)
 
     for i in range(0, len(p2d), chunk):
         # weight the PDFs by the Simpson integration weights
-        w = p2d[i : i + chunk] * q
+        w = np.asarray(p2d[i : i + chunk], dtype=float) * q
+        norm = np.sum(w, axis=1)
+        if not (np.all(np.isfinite(w)) and np.all(norm > 0.0)):
+            raise ValueError("p_norm must be finite with positive integral")
+        w = w / norm[:, None]
+
         # 1) find the interval for the global minimum of the risk on the grid,
         # then clamp so Newton searches inside the minimum-risk interval
         z0 = z_grids[np.argmin(w @ loss.T, axis=1)]
@@ -180,8 +189,6 @@ def get_point_estimates_from_pdfs(
             f"pdfs has {pdfs.shape[1]} grid points but z_grids has {len(z_grids)}"
         )
 
-    inv1pz = INV1PZ if z_grids is Z_GRIDS else 1.0 / (1.0 + z_grids)
-
     N = pdfs.shape[0]
     zbest = np.full(N, np.nan, dtype=float)
     zmode = np.full(N, np.nan, dtype=float)
@@ -191,9 +198,16 @@ def get_point_estimates_from_pdfs(
     z840 = np.full(N, np.nan, dtype=float)
     z975 = np.full(N, np.nan, dtype=float)
     for i, p in enumerate(pdfs):
-        zmode[i], z025[i], z160[i], z500[i], z840[i], z975[i], zbest[i] = (
-            get_point_estimate(p, z_grids, inv1pz)
+        total = float(np.sum(p))
+        if (not np.isfinite(total)) or total <= 0.0:
+            continue # skip in case invalid PDF
+        cdf = np.cumsum(np.asarray(p, dtype=float) / total)
+        z025[i], z160[i], z500[i], z840[i], z975[i] = np.interp(
+            PROBS, cdf, z_grids
         )
+        zmode[i] = z_grids[int(np.argmax(p))]
+    ok = np.isfinite(zmode) # skipped sources == NaN in zmode, zbest...
+    zbest[ok] = get_zbest_newton(pdfs[ok], z_grids)
     return {
         "zmode": zmode,
         "z025": z025,
