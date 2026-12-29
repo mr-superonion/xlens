@@ -47,7 +47,7 @@ import lsst.geom as lgeom
 import lsst.pipe.base.connectionTypes as cT
 import numpy as np
 from astropy.table import Table, vstack
-from lsst.pex.config import Field, ListField
+from lsst.pex.config import ChoiceField, Field, ListField
 from lsst.pipe.base import (
     NoWorkFound,
     PipelineTask,
@@ -64,6 +64,7 @@ from ..utils.catalog.duplicates import (
 )
 from ..utils.catalog.shape_weight import (
     apply_optimal_shape_weight,
+    apply_optimal_weight_to_wsel,
     parse_shape_weight_params,
 )
 from ..utils.catalog.utils import flux_families
@@ -220,13 +221,13 @@ class MergePipeConfig(
     shape_weight_params = ListField[float](
         doc=(
             "When given, apply the optimal shape weight "
-            "``w_opt = f1(fpfs1_s2n) * f2(esq)`` to the shape itself: "
-            "``fpfs1_e{1,2} <- w_opt * eps`` and ``fpfs1_de{i}_dg{j} <- "
-            "w_opt * deps_i/dg_j + dw_opt/dg_j * eps_i`` (chain rule through "
-            "the combined S/N and esq). ``wsel`` stays the detection weight and "
-            "no column is added: downstream code keeps using ``e = wsel * "
-            "fpfs1_e`` and ``response = wsel * fpfs1_de/dg + dwsel/dg * "
-            "fpfs1_e`` unchanged; ``esq`` stays the UNWEIGHTED |eps|^2. "
+            "``w_opt = f1(fpfs1_s2n) * f2(esq)`` to the shape or to ``wsel`` "
+            "(``shape_weight_target``), with its shear response by the chain "
+            "rule through the combined S/N and esq. No column is added: "
+            "downstream code keeps using ``e = wsel * fpfs1_e`` and "
+            "``response = wsel * fpfs1_de/dg + dwsel/dg * fpfs1_e`` unchanged, "
+            "and both targets give the same weighted shear; ``esq`` stays the "
+            "UNWEIGHTED |eps|^2. "
             "Five numbers ``[amp, alpha, snr0, beta, esq_scale]`` (four = "
             "amp 1), with ``f1(s) = amp * (s/50)**beta / (1 + "
             "(snr0/s)**alpha)`` and ``f2(v) = exp(-v/esq_scale)`` (see "
@@ -236,6 +237,20 @@ class MergePipeConfig(
             "summary time."
         ),
         default=[],
+    )
+    shape_weight_target = ChoiceField[str](
+        doc="Where ``shape_weight_params`` puts ``w_opt``.",
+        allowed={
+            "shape": (
+                "the shape: fpfs1_e <- w_opt * e, fpfs1_de/dg <- w_opt * de/dg "
+                "+ dw_opt/dg * e; wsel unchanged"
+            ),
+            "wsel": (
+                "the detection weight: wsel <- wsel * w_opt, dwsel/dg <- "
+                "dwsel/dg * w_opt + wsel * dw_opt/dg; shape unchanged"
+            ),
+        },
+        default="shape",
     )
     fpfs_c0 = Field[float](
         doc=(
@@ -810,13 +825,18 @@ class MergePipe(PipelineTask):
         return catalog[keep]
 
     def _apply_shape_weight(self, catalog: Table) -> Table:
-        """Apply ``w_opt = f1(fpfs1_s2n) f2(esq)`` to the shape in place:
-        ``e_i <- w_opt e_i`` and ``de_i/dg_j <- w_opt de_i/dg_j +
-        dw_opt/dg_j e_i`` (see :func:`apply_optimal_shape_weight`).
-        ``wsel`` and ``esq`` are untouched.  Runs after the row filter and
-        on the WCS-corrected shape, so the row set is unchanged and no row
-        is zeroed (there is no cut on |e|)."""
-        apply_optimal_shape_weight(
+        """Apply ``w_opt = f1(fpfs1_s2n) f2(esq)`` in place, to the shape
+        (:func:`apply_optimal_shape_weight`) or to ``wsel`` and its
+        response (:func:`apply_optimal_weight_to_wsel`), as set by
+        ``shape_weight_target``.  ``esq`` stays the unweighted |e|^2.  Runs
+        after the row filter and on the WCS-corrected shape, so the row set
+        is unchanged and no row is zeroed (there is no cut on |e|)."""
+        apply = (
+            apply_optimal_weight_to_wsel
+            if self.config.shape_weight_target == "wsel"
+            else apply_optimal_shape_weight
+        )
+        apply(
             catalog, self.config.shape_weight_params,
             shape_name=self.config.fpfs_prefix,
         )

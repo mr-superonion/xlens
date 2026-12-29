@@ -118,13 +118,20 @@ class MeasureCoaddsPipeConnections(
     )
     noiseCorrArray = cT.Input(
         doc=(
-            "Stacked noise correlation array (6 x npix x npix). Optional: "
-            "without it the noise is taken as white at the exposures' "
-            "variance (simulated coadds have no systematics products)."
+            "Tract-averaged noise correlation array (6 x npix x npix, band "
+            "slots ordered ugrizy) from MergeSystematicsTask, as in "
+            "MeasureCellCoaddsPipe.  It is used for everything: the "
+            "simulated noise (use_sim), the noise variances (flux errors, "
+            "detection thresholds) and the renoising.  A single patch's "
+            "estimate is a truncated sample autocorrelation whose spectrum "
+            "can go negative, which spectral renoising (it divides by the "
+            "spectrum) turns into huge noise; the tract average does not.  "
+            "Optional: without it the noise is taken as white at the "
+            "exposures' variance."
         ),
-        name="{inputName}_systematics_noisecorr_6bands",
+        name="deep_coadd_systematics_noisecorr_6bands_tractavg",
         storageClass="NumpyArray",
-        dimensions=("skymap", "tract", "patch"),
+        dimensions=("skymap", "tract"),
         multiple=False,
         minimum=0,
     )

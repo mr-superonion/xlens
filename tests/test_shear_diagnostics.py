@@ -177,7 +177,7 @@ def test_default_registries_on_full_columns():
     assert "i_mag" in props and "gmr_color" in props
     assert "psf_e1_i" in props and "psf_e2_i" in props
     names = set(out.histStats["name"])
-    assert {"i_mag", "abs_we1", "abs_we2", "response", "cmd_i_rmi"} <= names
+    assert {"i_mag", "abs_e1", "abs_e2", "response", "cmd_i_rmi"} <= names
 
 
 def test_snr_column(monkeypatch):
@@ -266,3 +266,124 @@ def test_shape_weight_params_validated():
     config = ShearStatsPipeConfig(shape_weight_params=[1.0, 2.0])
     with pytest.raises(ValueError):
         config.validate()
+
+
+def test_snr_max_cuts_on_combined_snr():
+    cat = _make_catalog()
+    base = ShearStatsPipe(config=ShearStatsPipeConfig())._select(cat)
+    config = ShearStatsPipeConfig()
+    config.snr_max = 50.0
+    sel = ShearStatsPipe(config=config)._select(cat)
+    # the upper limit reads fpfs1_s2n, on top of the i-band S/N floor
+    np.testing.assert_array_equal(sel, base & (cat["fpfs1_s2n"] < 50.0))
+    assert sel.sum() < base.sum()
+
+
+def _hist_counts(out, name):
+    h = out.histStats
+    return h["count"][h["name"] == name]
+
+
+def test_hist_shape_weight_option(monkeypatch):
+    """A merge with w_opt in the shape columns (catalog_shape_weight_params)
+    gives the same sums as weighting at diagnostics time, and the shape
+    histograms follow hist_shape_weighted, with w_opt divided out when
+    False."""
+    from xlens.utils.catalog.shape_weight import apply_optimal_shape_weight
+    monkeypatch.setattr(
+        sd, "PROPERTY_BINS",
+        {"i_mag": ("hsc_i_mag_fpfs1", 20.0, 25.0, 1, False)},
+    )
+    monkeypatch.setattr(sd, "HIST_BINS", {
+        "abs_e1": ("np.abs(fpfs1_e1)", 0.0, 0.4, 40, False),
+        "response": (sd._RESPONSE_EXPR, 0.0, 3.0, 40, False),
+    })
+    monkeypatch.setattr(sd, "HIST2D_BINS", {})
+    params = [3.0, 1.6, 14.0, 0.06, 0.0875]
+    raw = _make_catalog()
+    merged = raw.copy()
+    apply_optimal_shape_weight(merged, params)
+
+    def run(cat, **kw):
+        config = ShearStatsPipeConfig(**kw)
+        config.validate()
+        return ShearStatsPipe(config=config).run(catalog=cat)
+
+    plain = run(raw)
+    at_diag = run(raw, shape_weight_params=params)
+    at_diag_w = run(raw, shape_weight_params=params, hist_shape_weighted=True)
+    in_cat = run(merged, catalog_shape_weight_params=params)
+    in_cat_w = run(
+        merged, catalog_shape_weight_params=params, hist_shape_weighted=True
+    )
+    for col in ("sum_we1", "sum_we2", "sum_r1", "sum_r2"):
+        np.testing.assert_allclose(
+            in_cat.meanShearStats[col], at_diag.meanShearStats[col],
+            rtol=1e-10,
+        )
+    for name in ("abs_e1", "response"):
+        # unweighted histograms: w_opt divided out == never applied
+        np.testing.assert_array_equal(
+            _hist_counts(in_cat, name), _hist_counts(plain, name)
+        )
+        np.testing.assert_array_equal(
+            _hist_counts(at_diag, name), _hist_counts(plain, name)
+        )
+        # weighted histograms agree between the two places w_opt enters
+        np.testing.assert_array_equal(
+            _hist_counts(in_cat_w, name), _hist_counts(at_diag_w, name)
+        )
+        assert not np.array_equal(
+            _hist_counts(in_cat_w, name), _hist_counts(plain, name)
+        )
+
+
+def test_hist_shape_weight_option_validated():
+    import pytest
+    params = [3.0, 1.6, 14.0, 0.06, 0.0875]
+    with pytest.raises(ValueError):   # w_opt twice
+        ShearStatsPipeConfig(
+            shape_weight_params=params, catalog_shape_weight_params=params
+        ).validate()
+    with pytest.raises(ValueError):   # weighted histograms without a w_opt
+        ShearStatsPipeConfig(hist_shape_weighted=True).validate()
+
+
+def test_compare_sim_obs_hist_shape_weight(monkeypatch):
+    """CompareSimObsTask histograms the shape like ShearStatsPipe: w_opt in
+    the merged shapes is divided out unless hist_shape_weighted."""
+    from xlens.analysis.compare_sim_obs import (
+        CompareSimObsConfig,
+        CompareSimObsTask,
+    )
+    from xlens.utils.catalog.shape_weight import apply_optimal_shape_weight
+    hist = {"abs_e1": ("np.abs(fpfs1_e1)", 0.0, 0.4, 40, False)}
+    monkeypatch.setattr(sd, "HIST_BINS", hist)
+    monkeypatch.setattr(sd, "HIST2D_BINS", {})
+    import xlens.analysis.compare_sim_obs as cso
+    monkeypatch.setattr(cso, "HIST_BINS", hist)
+    monkeypatch.setattr(cso, "HIST2D_BINS", {})
+    params = [3.0, 1.6, 14.0, 0.06, 0.0875]
+    raw = _make_catalog()
+    merged = raw.copy()
+    apply_optimal_shape_weight(merged, params)
+
+    def counts(cat, **kw):
+        config = CompareSimObsConfig(**kw)
+        config.validate()
+        h = CompareSimObsTask(config=config).run(
+            sim_catalog=cat, obs_catalog=cat
+        ).histStats
+        return h["count"][(h["source"] == "sim") & (h["name"] == "abs_e1")]
+
+    plain = counts(raw)
+    np.testing.assert_array_equal(
+        counts(merged, catalog_shape_weight_params=params), plain
+    )
+    weighted = counts(raw, shape_weight_params=params, hist_shape_weighted=True)
+    np.testing.assert_array_equal(
+        counts(merged, catalog_shape_weight_params=params,
+               hist_shape_weighted=True),
+        weighted,
+    )
+    assert not np.array_equal(weighted, plain)

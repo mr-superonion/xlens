@@ -47,6 +47,8 @@ __all__ = [
     "optimal_shape_weight",
     "shape_weight_from_columns",
     "apply_optimal_shape_weight",
+    "apply_optimal_weight_to_wsel",
+    "remove_optimal_shape_weight",
     "ds2n_column_name",
     "shape_column_prefix",
     "add_shape_weight_arguments",
@@ -226,6 +228,74 @@ def apply_optimal_shape_weight(
                 catalog[col] = w * de + dw * e[i]
     for i in (1, 2):
         catalog[f"{sn}e{i}"] = w * e[i]
+    return w
+
+
+def apply_optimal_weight_to_wsel(
+    catalog,
+    params: Sequence[float],
+    shape_name: str = "fpfs1",
+    s2n_name: str | None = None,
+    esq_name: str = "esq",
+):
+    """Fold ``w_opt`` into the detection weight of a merged catalog IN PLACE.
+
+    ``wsel <- wsel * w_opt`` and ``dwsel/dg_j <- dwsel/dg_j * w_opt + wsel *
+    dw_opt/dg_j``.  The shape columns and ``esq`` are untouched, so
+    ``e = wsel * e`` and ``r = wsel * de/dg + dwsel/dg * e`` give the same
+    weighted shear as :func:`apply_optimal_shape_weight`.  Returns ``w_opt``.
+    """
+    sn = shape_column_prefix(shape_name)
+    if s2n_name is None:
+        s2n_name = f"{sn}s2n"
+    w, dw1, dw2 = shape_weight_from_columns(
+        catalog, params, shape_name=sn, s2n_name=s2n_name, esq_name=esq_name
+    )
+    wsel = np.array(catalog["wsel"], dtype=np.float64)
+    for j, dw in ((1, dw1), (2, dw2)):
+        dwsel = np.asarray(catalog[f"dwsel_dg{j}"], dtype=np.float64)
+        catalog[f"dwsel_dg{j}"] = dwsel * w + wsel * dw
+    catalog["wsel"] = wsel * w
+    return w
+
+
+def remove_optimal_shape_weight(
+    catalog,
+    params: Sequence[float],
+    shape_name: str = "fpfs1",
+    s2n_name: str | None = None,
+    esq_name: str = "esq",
+):
+    """Undo :func:`apply_optimal_shape_weight` IN PLACE.
+
+    For a merged catalog written with ``MergePipe.shape_weight_target =
+    "shape"``: ``e_i <- e_opt_i / w_opt`` and ``de_i/dg_j <- (de_opt_i/dg_j
+    - dw_opt/dg_j * e_i) / w_opt``.  ``w_opt`` is rebuilt from the
+    unweighted ``esq`` and the S/N columns, so ``params`` must be the ones
+    the merge used.  Objects with ``w_opt == 0`` (f2 underflow at huge
+    |e|^2) get NaN.  Returns ``w_opt``.
+    """
+    sn = shape_column_prefix(shape_name)
+    if s2n_name is None:
+        s2n_name = f"{sn}s2n"
+    w, dw1, dw2 = shape_weight_from_columns(
+        catalog, params, shape_name=sn, s2n_name=s2n_name, esq_name=esq_name
+    )
+    names = getattr(catalog, "colnames", None) or catalog.dtype.names
+    with np.errstate(divide="ignore", invalid="ignore"):
+        winv = np.where(w > 0.0, 1.0 / w, np.nan)
+        e = {
+            i: np.asarray(catalog[f"{sn}e{i}"], dtype=np.float64) * winv
+            for i in (1, 2)
+        }
+        for j, dw in ((1, dw1), (2, dw2)):
+            for i in (1, 2):
+                col = f"{sn}de{i}_dg{j}"
+                if col in names:
+                    de = np.asarray(catalog[col], dtype=np.float64)
+                    catalog[col] = (de - dw * e[i]) * winv
+    for i in (1, 2):
+        catalog[f"{sn}e{i}"] = e[i]
     return w
 
 

@@ -56,6 +56,7 @@ import lsst.pipe.base.connectionTypes as cT
 from lsst.pipe.base import PipelineTaskConnections, Struct
 from numpy.typing import NDArray
 
+from ..utils.catalog.shape_weight import apply_optimal_shape_weight
 from .shear_diagnostics import (
     HIST2D_BINS,
     HIST_BINS,
@@ -244,8 +245,19 @@ class CompareSimObsTask(ShearStatsPipe):
             ("obs", obs_catalog),
         ):
             cat = self._as_array(catalog)
+            # the sim is drawn without Galactic dust (no a_* columns), so
+            # only the observed catalog is dereddened
+            if self.config.deredden and source == "obs":
+                cat = self._deredden(cat)
             cat = cat[self._select(cat)]
             self.log.info("%s: selected %d sources", source, len(cat))
+            # shapes as ShearStatsPipe histograms them: w_opt applied if
+            # shape_weight_params, then divided out unless
+            # hist_shape_weighted (catalog_shape_weight_params declares a
+            # w_opt the merge already put in the shapes)
+            if len(self.config.shape_weight_params) != 0:
+                apply_optimal_shape_weight(cat, self.config.shape_weight_params)
+            cat = self.hist_shape_catalog(cat)
             rows.extend(self._histograms(cat, source))
 
         hists = (

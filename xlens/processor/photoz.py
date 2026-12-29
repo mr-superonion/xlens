@@ -43,6 +43,7 @@ from lsst.pipe.base import (
 from lsst.utils.logging import LsstLogAdapter
 from numpy.typing import NDArray
 
+from ..utils.bands import physical_band, survey_of
 from ..utils.catalog.redshift import flexzboostEstimator
 
 POINT_KEYS = ("zmode", "z025", "z160", "z500", "z840", "z975", "zbest")
@@ -73,8 +74,9 @@ class photoZPipeConnections(
     )
     extinction = cT.Input(
         doc=(
-            "Per-object extinction magnitudes with columns a_g, a_r, ... "
-            "row-matched to anacalCatalog. Optional."
+            "Per-object extinction magnitudes with columns a_{band} for the "
+            "survey-prefixed bands (a_lsst_r, ...), row-matched to "
+            "anacalCatalog. Optional; see also do_dust_correction."
         ),
         name="extinction",
         dimensions=("skymap", "tract", "patch"),
@@ -155,6 +157,37 @@ class photoZPipeConfig(
         doc="If True include color errors as additional features.",
         default=False,
     )
+    do_dust_correction = Field[bool](
+        doc=(
+            "If True compute the Galactic extinction a_{band} of every object "
+            "from its ra/dec with xlens.utils.dust.DustCorrector, deredden "
+            "the magnitudes fed to the photo-z, and write a_{band} (e.g. "
+            "a_lsst_r) into redshiftCatalog so the merge carries them. Not "
+            "combined with the optional extinction input."
+        ),
+        default=False,
+    )
+    dust_model = Field[str](
+        doc="Extinction law for do_dust_correction (dust_extinction name).",
+        default="F99",
+    )
+    dust_rv = Field[float](
+        doc="R_V of the extinction law for do_dust_correction.",
+        default=3.1,
+    )
+    dust_map = Field[str](
+        doc="Dust map for do_dust_correction: 'csfd' (Chiang 2023) or 'sfd'.",
+        default="csfd",
+    )
+    dust_passbands_file = Field[str](
+        doc=(
+            "Optional .npz with {band}_wavelength_nm / {band}_throughput "
+            "arrays (a saved copy of the DP2 standard_passband curves), so "
+            "each quantum does not open a butler; empty -> read "
+            "standard_passband from the butler."
+        ),
+        default="",
+    )
 
     def validate(self):
         super().validate()
@@ -163,6 +196,12 @@ class photoZPipeConfig(
                 self.__class__.model_path,
                 self,
                 "model_path must be set to a FlexZBoost pickle file.",
+            )
+        if self.do_dust_correction and len({survey_of(b) for b in self.bands}) != 1:
+            raise FieldValidationError(
+                self.__class__.do_dust_correction,
+                self,
+                f"do_dust_correction needs bands from one survey, got {list(self.bands)!r}.",
             )
         if self.ref_band not in self.bands:
             raise FieldValidationError(
@@ -196,7 +235,46 @@ class photoZPipe(PipelineTask):
             z_max=self.config.z_max,
             nzbins=self.config.nzbins,
         )
+        self.dust = None
+        if self.config.do_dust_correction:
+            from ..utils.dust import DustCorrector
+
+            # the DP2 standard_passband curves (as dp2utils.dust): from the
+            # saved copy if given, else the butler -- never the bundled curves
+            passbands = None
+            if self.config.dust_passbands_file:
+                pb = np.load(self.config.dust_passbands_file)
+                passbands = {
+                    physical_band(b): (
+                        pb[f"{physical_band(b)}_wavelength_nm"],
+                        pb[f"{physical_band(b)}_throughput"],
+                    )
+                    for b in self.config.bands
+                }
+            self.dust = DustCorrector(
+                survey_of(self.config.bands[0]),
+                Rv=self.config.dust_rv,
+                model=self.config.dust_model,
+                dustmap=self.config.dust_map,
+                passbands=passbands,
+                use_butler=True,
+            )
         return
+
+    def _dust_extinction(self, catalog: NDArray) -> NDArray:
+        """a_{band} [mag] per object for the survey-prefixed config bands."""
+        bands = list(self.config.bands)
+        ext = np.empty(len(catalog), dtype=[(f"a_{b}", "f4") for b in bands])
+        if len(catalog) == 0:
+            return ext
+        ax = self.dust(
+            np.asarray(catalog["ra"], dtype=np.float64),
+            np.asarray(catalog["dec"], dtype=np.float64),
+            [physical_band(b) for b in bands],
+        )
+        for b in bands:
+            ext[f"a_{b}"] = ax[physical_band(b)]
+        return ext
 
     def runQuantum(self, butlerQC, inputRefs, outputRefs):
         assert isinstance(self.config, photoZPipeConfig)
@@ -224,6 +302,13 @@ class photoZPipe(PipelineTask):
         assert isinstance(self.config, photoZPipeConfig)
         cfg = self.config
 
+        if self.dust is not None:
+            if extinction is not None:
+                raise ValueError(
+                    "do_dust_correction is set and an extinction input was "
+                    "given; use one or the other"
+                )
+            extinction = self._dust_extinction(catalog)
         if extinction is not None and len(extinction) != len(catalog):
             raise ValueError(
                 f"extinction length ({len(extinction)}) does not match " f"catalog length ({len(catalog)})"
@@ -242,8 +327,13 @@ class photoZPipe(PipelineTask):
 
         dtype: list = [("object_id", catalog.dtype["object_id"])]
         dtype += [(f"{key}_{suf}", "f4") for suf, _, _ in distortions for key in POINT_KEYS]
+        # the extinction applied, carried into the merged catalog
+        ext_cols = [f"a_{b}" for b in cfg.bands] if extinction is not None else []
+        dtype += [(c, "f4") for c in ext_cols]
         points = np.empty(n, dtype=dtype)
         points["object_id"] = catalog["object_id"]
+        for c in ext_cols:
+            points[c] = extinction[c]
 
         # p(z) grids: all distortions only when output_distorted_pdfs is set,
         # otherwise just the undistorted ("0") grid.  "0" is always

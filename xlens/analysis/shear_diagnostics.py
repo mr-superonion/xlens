@@ -45,7 +45,11 @@ the cluster test's single ``sum_R`` is ``(sum_r1 + sum_r2) / 2``.
 With ``shape_weight_params`` set, the optimal shape weight ``w_opt =
 f1(fpfs1_s2n) f2(esq)`` (:mod:`xlens.utils.catalog.shape_weight`) is
 applied first, ``e_i <- w_opt e_i`` with the chain-rule response, so the
-sums above (and the ``|we|``/response histograms) are of ``e_opt``.
+sums above are of ``e_opt``.  ``catalog_shape_weight_params`` declares a
+w_opt the merge already put in the shape columns (``MergePipe.
+shape_weight_target = "shape"``).  ``hist_shape_weighted`` picks whether
+the shape and response histograms show the w_opt-weighted or the
+unweighted shape; w_opt is divided out for them when needed.
 
 The binning definitions live in the module-level registries below
 (:data:`PROPERTY_BINS`, :data:`HIST_BINS`, :data:`HIST2D_BINS`), plain
@@ -79,6 +83,7 @@ from numpy.typing import NDArray
 from ..utils.catalog.shape_weight import (
     apply_optimal_shape_weight,
     parse_shape_weight_params,
+    remove_optimal_shape_weight,
 )
 
 # ----------------------------------------------------------------------
@@ -205,13 +210,11 @@ for _b in "grizy":
     PROPERTY_BINS[f"psf_m4_{_b}"] = (
         f"{_bh}40 + {_bh}04 + 2.0 * {_bh}22", 2.05, 2.35, 12, False)
 
-# Shear response per object, R = (R_1 + R_2)/2, the denominator of
-# <gamma> = sum(w e) / sum(R). Spelled out here because both the 1-D
-# histogram and the magnitude-response 2-D histogram need it.
-_RESPONSE_EXPR = (
-    "0.5 * (wsel * fpfs1_de1_dg1 + dwsel_dg1 * fpfs1_e1"
-    " + wsel * fpfs1_de2_dg2 + dwsel_dg2 * fpfs1_e2)"
-)
+# Shape response (de1/dg1 + de2/dg2)/2, without wsel. Whether the shape
+# (and so this response) carries w_opt is set by hist_shape_weighted; the
+# weighted response sum(wsel de/dg + dwsel/dg e) stays in the mean-shear
+# sums. Shared by the 1-D histogram and the magnitude-response 2-D one.
+_RESPONSE_EXPR = "0.5 * (fpfs1_de1_dg1 + fpfs1_de2_dg2)"
 
 # FPFS resolution, (M00 + M20)/M00. The catalog carries no galaxy
 # second moments, so this is the size-like quantity available: it is
@@ -228,8 +231,8 @@ HIST_BINS = {
     "i_mag": ("SURVEY_i_mag_fpfs1", 18.0, 27.0, 90, False),
     "z_mag": ("SURVEY_z_mag_fpfs1", 18.0, 27.0, 90, False),
     "y_mag": ("SURVEY_y_mag_fpfs1", 18.0, 27.0, 90, False),
-    "abs_we1": ("np.abs(wsel * fpfs1_e1)", 0.0, 0.4, 80, False),
-    "abs_we2": ("np.abs(wsel * fpfs1_e2)", 0.0, 0.4, 80, False),
+    "abs_e1": ("np.abs(fpfs1_e1)", 0.0, 0.6, 80, False),
+    "abs_e2": ("np.abs(fpfs1_e2)", 0.0, 0.6, 80, False),
     "response": (_RESPONSE_EXPR, -1.0, 3.0, 80, False),
     "resolution": (_RESOLUTION_EXPR, 0.0, 1.6, 80, False),
 }
@@ -448,6 +451,17 @@ class ShearStatsPipeConfig(
         ),
         default="fpfs1",
     )
+    deredden = Field[bool](
+        doc=(
+            "If True subtract the Galactic extinction a_{survey}_{band} "
+            "(written by photoZPipe with do_dust_correction and carried by "
+            "the merge) from every {survey}_{band}_mag_* column before the "
+            "selection and binning, so magnitude / colour cuts and bins use "
+            "dereddened magnitudes. Raises if an a_ column is missing for a "
+            "band that has magnitude columns."
+        ),
+        default=False,
+    )
     flux_err_kind = Field[str](
         doc=(
             "Which flux error the flux-error cuts and bins read: "
@@ -469,6 +483,18 @@ class ShearStatsPipeConfig(
     snr_min = Field[float](
         doc="Basic selection: keep {survey}_i_s2n_fpfs1 > snr_min.",
         default=10.0,
+    )
+    snr_max = Field[float](
+        doc=(
+            "Basic selection: keep {snr_max_column} < snr_max, an upper S/N "
+            "limit against stars, bright galaxies and blends at very high "
+            "S/N. 0 (default) means no upper limit."
+        ),
+        default=0.0,
+    )
+    snr_max_column = Field[str](
+        doc="Column the snr_max cut reads (default: the band-combined S/N).",
+        default="fpfs1_s2n",
     )
     esq_max = Field[float](
         doc="Basic selection: keep esq = |e|^2 < esq_max (|e| < 0.4).",
@@ -697,6 +723,26 @@ class ShearStatsPipeConfig(
         ),
         default=[],
     )
+    catalog_shape_weight_params = ListField[float](
+        doc=(
+            "The w_opt parameters MergePipe already applied to the merged "
+            "shape columns (shape_weight_target 'shape'); same layout as "
+            "shape_weight_params. Empty (default): the merged shapes carry "
+            "no w_opt (unweighted merge, or w_opt folded into wsel). Only "
+            "the histograms use it, to divide w_opt out."
+        ),
+        default=[],
+    )
+    hist_shape_weighted = Field[bool](
+        default=False,
+        doc=(
+            "Shape and response histograms (abs_e1, abs_e2, response, "
+            "mag_response) of the w_opt-weighted shape (True) or of the "
+            "unweighted shape (False). Combined with "
+            "catalog_shape_weight_params / shape_weight_params to decide "
+            "whether w_opt is divided out; True needs one of them set."
+        ),
+    )
     psf_fwhm_max = Field[float](
         doc=(
             "Basic selection: keep i-band PSF FWHM < psf_fwhm_max "
@@ -711,6 +757,26 @@ class ShearStatsPipeConfig(
         super().validate()
         if len(self.shape_weight_params) != 0:
             parse_shape_weight_params(self.shape_weight_params)
+        if len(self.catalog_shape_weight_params) != 0:
+            parse_shape_weight_params(self.catalog_shape_weight_params)
+            if len(self.shape_weight_params) != 0:
+                raise ValueError(
+                    "catalog_shape_weight_params says the merged shapes "
+                    "already carry w_opt; shape_weight_params would apply "
+                    "it twice"
+                )
+        if self.hist_shape_weighted and not self.shape_weight_in_catalog():
+            raise ValueError(
+                "hist_shape_weighted needs w_opt: set "
+                "catalog_shape_weight_params or shape_weight_params"
+            )
+
+    def shape_weight_in_catalog(self) -> list[float]:
+        """w_opt parameters the shape columns carry after run() applies
+        shape_weight_params ([] = unweighted shapes)."""
+        return list(self.catalog_shape_weight_params) or list(
+            self.shape_weight_params
+        )
 
 
 class ShearStatsPipe(PipelineTask):
@@ -783,6 +849,30 @@ class ShearStatsPipe(PipelineTask):
         self._bin_ranges_cache = out
         return out
 
+    def _deredden(self, cat: NDArray) -> NDArray:
+        """Copy of ``cat`` with a_{survey}_{band} subtracted from each
+        ``{survey}_{band}_mag_{kind}`` column (fpfs1 / gauss1 / gauss2 ...);
+        mag errors and shear derivatives are unchanged by a constant."""
+        cat = cat.copy()
+        pre = self.config.survey + "_"
+        names = cat.dtype.names or ()
+        done = []
+        for col in names:
+            if not col.startswith(pre) or "_mag_" not in col:
+                continue
+            band, kind = col[len(pre):].split("_mag_", 1)
+            if "_" in kind or "_" in band:  # skip *_mag_*_err and dmag
+                continue
+            acol = "a_%s%s" % (pre, band)
+            if acol not in names:
+                raise RuntimeError(
+                    "deredden is set but the catalog has no %s for %s" % (acol, col)
+                )
+            cat[col] = cat[col] - cat[acol]
+            done.append(col)
+        self.log.info("dereddened %d magnitude columns: %s", len(done), done)
+        return cat
+
     def _select(self, cat: NDArray) -> NDArray:
         """The basic source selection (cluster-test cuts)."""
         assert isinstance(self.config, ShearStatsPipeConfig)
@@ -803,6 +893,9 @@ class ShearStatsPipe(PipelineTask):
             & (mval < self.config.n_mask_base_max)
             & (trace > self.config.trace_min)
         )
+        if self.config.snr_max > 0:
+            smax = np.asarray(cat[self.config.snr_max_column], dtype=np.float64)
+            sel &= smax < self.config.snr_max
         if self.config.psf_fwhm_max > 0:
             xx_col = self._localize(_XX)
             yy_col = self._localize(_YY)
@@ -1009,6 +1102,23 @@ class ShearStatsPipe(PipelineTask):
             sel &= np.asarray(cat[col], dtype=np.float64) < hi
         return sel
 
+    def hist_shape_catalog(self, cat: NDArray) -> NDArray:
+        """``cat`` with the shape columns as the histograms want them.
+
+        ``cat`` is a catalog whose shapes are in the state run() sums
+        them in (w_opt from catalog_shape_weight_params or
+        shape_weight_params, or none).  With hist_shape_weighted False and
+        a w_opt present it is divided out on a copy; otherwise ``cat`` is
+        returned as is.  Also used by the DP2 footprint maps.
+        """
+        assert isinstance(self.config, ShearStatsPipeConfig)
+        params = self.config.shape_weight_in_catalog()
+        if self.config.hist_shape_weighted or not params:
+            return cat
+        out = cat.copy()
+        remove_optimal_shape_weight(out, params)
+        return out
+
     def run(self, *, catalog) -> Struct:
         assert isinstance(self.config, ShearStatsPipeConfig)
         # ArrowAstropy inputs arrive as astropy Tables; scripts may pass
@@ -1017,12 +1127,14 @@ class ShearStatsPipe(PipelineTask):
             cat = np.asarray(catalog.as_array())
         else:
             cat = np.asarray(catalog)
+        if self.config.deredden:
+            cat = self._deredden(cat)
 
         cat = cat[self._select(cat)]
         self.log.info("selected %d sources", len(cat))
         if len(self.config.shape_weight_params) != 0:
-            # e <- w_opt e on the (copied) selected catalog, so the sums
-            # and the |we| / response histograms all see e_opt.
+            # e <- w_opt e on the (copied) selected catalog for the sums;
+            # the histograms follow hist_shape_weighted.
             apply_optimal_shape_weight(cat, self.config.shape_weight_params)
             self.log.info(
                 "applied optimal shape weight %s",
@@ -1086,12 +1198,13 @@ class ShearStatsPipe(PipelineTask):
             else np.zeros(0, dtype=MEANSHEAR_DTYPE)
         )
 
+        hcat = self.hist_shape_catalog(cat)
         hist_rows = []
         for name, axis in HIST_BINS.items():
             expr, edges = _axis_edges(axis)
             expr = self._localize(expr)
             try:
-                x = _eval_columns(cat, expr)
+                x = _eval_columns(hcat, expr)
             except KeyError as err:
                 self.log.warning(
                     "histogram %r skipped: missing column %s", name, err
@@ -1114,8 +1227,8 @@ class ShearStatsPipe(PipelineTask):
             xexpr = self._localize(xexpr)
             yexpr = self._localize(yexpr)
             try:
-                x = _eval_columns(cat, xexpr)
-                y = _eval_columns(cat, yexpr)
+                x = _eval_columns(hcat, xexpr)
+                y = _eval_columns(hcat, yexpr)
             except KeyError as err:
                 self.log.warning(
                     "2-D histogram %r skipped: missing column %s", name, err

@@ -170,3 +170,43 @@ def test_shape_weight_applied_to_shape():
     # no cut on |e|: the weight stays strictly positive at large |e|^2
     f2z, df2z = shape_weight_f2(np.array([0.64, 0.7, 1.0]), *params[4:])
     assert np.all(f2z > 0.0) and np.all(df2z < 0.0)
+
+
+def test_shape_weight_applied_to_wsel():
+    params = [3.0, 1.6, 14.0, 0.06, 0.0875]
+    on_wsel = _pipe(per_object_snr2_weights=True, shape_weight_params=params, shape_weight_target="wsel")
+    on_shape = _pipe(per_object_snr2_weights=True, shape_weight_params=params)
+    plain = _pipe(per_object_snr2_weights=True)
+    t = _perband()
+
+    def finalize(pp, tab):
+        tab = _combined(pp, tab)
+        tab["is_primary"] = np.ones(len(tab), dtype=bool)
+        tab["object_id"] = np.arange(len(tab))
+        for k in ("ra", "dec", "x1", "x2", "x1_det", "x2_det", "n_mask_base",
+                  "bkg", "dbkg_dg1", "dbkg_dg2", "tract_id", "patch_x", "patch_y"):
+            tab[k] = np.zeros(len(tab))
+        return pp._finalize_columns(tab, [])
+    out, ref, sh = finalize(on_wsel, t), finalize(plain, t), finalize(on_shape, t)
+    f1, _ = shape_weight_f1(ref["fpfs1_s2n"], *params[1:4], params[0])
+    f2, _ = shape_weight_f2(ref["esq"], *params[4:])
+    # the shape and esq are untouched; wsel carries the weight
+    for col in ("fpfs1_e1", "fpfs1_e2", "fpfs1_de1_dg1", "fpfs1_de2_dg2", "esq"):
+        np.testing.assert_allclose(out[col], ref[col], rtol=1e-12)
+    np.testing.assert_allclose(out["wsel"], np.asarray(ref["wsel"]) * f1 * f2, rtol=1e-12)
+    # dwsel_dg_j is the derivative of the weighted wsel (finite difference
+    # of the whole pipeline)
+    for j in (1, 2):
+        plus, minus = finalize(on_wsel, _sheared(t, j, +1)), finalize(on_wsel, _sheared(t, j, -1))
+        fd = (np.asarray(plus["wsel"]) - np.asarray(minus["wsel"])) / (2 * DG)
+        np.testing.assert_allclose(np.asarray(out[f"dwsel_dg{j}"]), fd, rtol=2e-5, atol=1e-7)
+    # same weighted shape wsel*e and response wsel*de/dg + dwsel/dg*e as
+    # weighting the shape
+    for i in (1, 2):
+        np.testing.assert_allclose(
+            np.asarray(out["wsel"]) * out[f"fpfs1_e{i}"],
+            np.asarray(sh["wsel"]) * sh[f"fpfs1_e{i}"], rtol=1e-10, atol=1e-14)
+        for j in (1, 2):
+            r_w = out["wsel"] * out[f"fpfs1_de{i}_dg{j}"] + out[f"dwsel_dg{j}"] * out[f"fpfs1_e{i}"]
+            r_s = sh["wsel"] * sh[f"fpfs1_de{i}_dg{j}"] + sh[f"dwsel_dg{j}"] * sh[f"fpfs1_e{i}"]
+            np.testing.assert_allclose(np.asarray(r_w), np.asarray(r_s), rtol=1e-10, atol=1e-12)

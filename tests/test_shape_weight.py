@@ -132,3 +132,29 @@ def test_measure_shear_with_optimal_weight():
     out0 = measure_shear(src=cat, target="g1", shape_weight_params=[], **kw)
     np.testing.assert_allclose(out0["e"], plain["e"])
     np.testing.assert_allclose(out0["r"], plain["r"])
+
+
+def test_remove_inverts_apply():
+    """remove_optimal_shape_weight undoes apply_optimal_shape_weight on a
+    merged-style catalog (esq / fpfs1_s2n columns)."""
+    from xlens.utils.catalog.shape_weight import (
+        apply_optimal_shape_weight,
+        remove_optimal_shape_weight,
+    )
+    rng = np.random.RandomState(5)
+    n = 500
+    names = ["fpfs1_e1", "fpfs1_e2", "esq", "desq_dg1", "desq_dg2",
+             "fpfs1_s2n", "fpfs1_ds2n_dg1", "fpfs1_ds2n_dg2"] + [
+        "fpfs1_de%d_dg%d" % (i, j) for i in (1, 2) for j in (1, 2)]
+    cat = np.zeros(n, dtype=[(k, "f8") for k in names])
+    for k in names:
+        cat[k] = rng.normal(0, 0.2, n)
+    cat["esq"] = cat["fpfs1_e1"] ** 2 + cat["fpfs1_e2"] ** 2
+    cat["fpfs1_s2n"] = rng.uniform(5, 200, n)
+    work = cat.copy()
+    w = apply_optimal_shape_weight(work, PARAMS)
+    assert not np.allclose(work["fpfs1_e1"], cat["fpfs1_e1"])
+    w2 = remove_optimal_shape_weight(work, PARAMS)
+    np.testing.assert_allclose(w2, w)
+    for k in names:
+        np.testing.assert_allclose(work[k], cat[k], rtol=1e-12, atol=1e-15)
